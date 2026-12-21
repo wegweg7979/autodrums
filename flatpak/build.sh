@@ -37,14 +37,29 @@ for pat in "libopus.so.0*" "libvorbis*.so.0*" "libogg.so.0*" "libFLAC.so*" "libm
 done
 # Dependency closure of the binary, the staged libraries and every staged
 # plugin: copy each resolved library (and its symlink target) into /out/lib,
-# except the glibc core the 26.08 runtime already provides. The previous
+# except what the 26.08 runtime already provides. The previous
 # hand-maintained list had rotted: several patterns matched nothing and
 # real needs (libduktape for QtQml, libcurl for QtNetwork, ...) were absent.
+# The graphics/display/font stack is deliberately NOT staged: the Fedora mesa
+# libEGL/libwayland-egl cannot initialize against the runtime DRI drivers
+# (EGL not available -> abort on Wayland launch), so the runtime versions
+# must win. Same for X11/xcb/wayland/xkbcommon/drm/gbm, fontconfig/freetype/
+# harfbuzz, and the systemd/glib/dbus session libs.
 python3 - <<PYEOF
 import os, subprocess, sys
 
-skip = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1",
-        "libgcc_s.so.1", "libresolv.so.2", "ld-linux-x86-64.so.2", "linux-vdso.so.1"}
+skip_exact = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1",
+              "libgcc_s.so.1", "libresolv.so.2", "ld-linux-x86-64.so.2", "linux-vdso.so.1"}
+skip_prefixes = ("libEGL", "libGL", "libGLES", "libwayland", "libxcb", "libX11",
+                 "libXext", "libXau", "libdrm", "libgbm", "libxkbcommon",
+                 "libfontconfig", "libfreetype", "libharfbuzz", "libgraphite2",
+                 "libpng16", "libsystemd", "libudev", "libselinux", "libmount",
+                 "libblkid", "libffi", "libdbus", "libglib", "libgobject",
+                 "libgio", "libgmodule", "libproxy", "libinput", "libevdev",
+                 "libpulse", "libasound")
+
+def skipped(soname):
+    return soname in skip_exact or any(soname.startswith(p) for p in skip_prefixes)
 roots = ["/out/bin/autodrums"]
 for base in ("/out/lib", "/out/plugins"):
     for dirpath, _dirs, files in os.walk(base):
@@ -65,7 +80,7 @@ while queue:
     for line in out.splitlines():
         parts = line.split()
         for token in parts:
-            if token.startswith("/") and os.path.basename(token) not in skip:
+            if token.startswith("/") and not skipped(os.path.basename(token)):
                 dest = "/out/lib/" + os.path.basename(token)
                 if not os.path.exists(dest):
                     import shutil
@@ -99,7 +114,7 @@ for path in roots:
     for line in out.splitlines():
         if "(NEEDED)" in line:
             soname = line.split("[")[-1].rstrip("]")
-            if soname not in skip and not os.path.exists("/out/lib/" + soname):
+            if not skipped(soname) and not os.path.exists("/out/lib/" + soname):
                 missing.add(soname)
 if missing:
     print("closure: still missing (runtime must provide):", " ".join(sorted(missing)), file=sys.stderr)
