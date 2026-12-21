@@ -6,6 +6,7 @@
 #include <QFontDatabase>
 #include <QGuiApplication>
 #include <QRegularExpression>
+#include <QStandardPaths>
 #include <QTextStream>
 
 #include <algorithm>
@@ -153,18 +154,35 @@ void Theme::reload()
 
 void Theme::refreshRounding()
 {
-    QProcess proc;
-    proc.start(m_hyprctl, {QStringLiteral("-j"), QStringLiteral("getoption"),
-                           QStringLiteral("decoration:rounding")});
-    if (!proc.waitForFinished(1200) || proc.exitStatus() != QProcess::NormalExit)
+    // Asynchronous: a blocking waitForFinished here would freeze the UI
+    // thread for up to the timeout on every poll (and forever on a wedged
+    // hyprctl). One process at a time; the poll simply skips while busy.
+    if (m_roundingProc && m_roundingProc->state() != QProcess::NotRunning)
         return;
-    static const QRegularExpression intRe(QStringLiteral(R"re("int"\s*:\s*(-?\d+))re"));
-    const auto match = intRe.match(QString::fromUtf8(proc.readAllStandardOutput()));
-    if (!match.hasMatch())
+    const QString hyprctl = QStandardPaths::findExecutable(m_hyprctl, {QStringLiteral("/usr/bin"), QStringLiteral("/usr/local/bin")});
+    const QString program = hyprctl.isEmpty() ? m_hyprctl : hyprctl;
+    if (QFileInfo(program).isAbsolute() ? !QFileInfo::exists(program)
+                                        : QStandardPaths::findExecutable(program).isEmpty()) {
+        m_roundingPoll.stop();
         return;
-    const int radius = std::max(0, match.captured(1).toInt());
-    if (radius == m_radius)
-        return;
-    m_radius = radius;
-    emit changed();
+    }
+    if (!m_roundingProc) {
+        m_roundingProc = std::make_unique<QProcess>(this);
+        connect(m_roundingProc.get(), &QProcess::finished, this,
+                [this](int exitCode, QProcess::ExitStatus status) {
+                    if (exitCode != 0 || status != QProcess::NormalExit)
+                        return;
+                    static const QRegularExpression intRe(QStringLiteral(R"re("int"\s*:\s*(-?\d+))re"));
+                    const auto match = intRe.match(QString::fromUtf8(m_roundingProc->readAllStandardOutput()));
+                    if (!match.hasMatch())
+                        return;
+                    const int radius = std::max(0, match.captured(1).toInt());
+                    if (radius == m_radius)
+                        return;
+                    m_radius = radius;
+                    emit changed();
+                });
+    }
+    m_roundingProc->start(program, {QStringLiteral("-j"), QStringLiteral("getoption"),
+                                     QStringLiteral("decoration:rounding")});
 }

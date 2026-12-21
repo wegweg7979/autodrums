@@ -33,7 +33,10 @@ modules:
         path: flatpak/autodrums.desktop
       - type: file
         path: flatpak/autodrums-icon.png
+      - type: file
+        path: io.github.wegweg7979.autodrums.metainfo.xml
     build-commands:
       - install -Dm0755 autodrums-wrapper /app/bin/autodrums
       - install -D autodrums.desktop /app/share/applications/io.github.wegweg7979.autodrums.desktop
       - install -D autodrums-icon.png /app/share/icons/hicolor/256x256/apps/io.github.wegweg7979.autodrums.png
+      - install -D io.github.wegweg7979.autodrums.metainfo.xml /app/share/metainfo/io.github.wegweg7979.autodrums.metainfo.xml

@@ -8,8 +8,8 @@ DATA="${XDG_DATA_HOME:-$HOME/.local/share}/autodrums"
 mkdir -p "$DATA"
 
 if [ "$#" -eq 0 ] && ! find "$DATA/samples" -type f -name '*.wav' 2>/dev/null | head -n 1 | grep -q '.'; then
-    echo "autodrums: no drum samples in $DATA/samples" >&2
-    echo "Run fetch-samples.sh once (267 MB download), then launch again." >&2
+    echo "autodrums: no drum samples in $DATA/samples (the built-in synth kit will play)" >&2
+    echo "Run fetch-samples.sh once (267 MB download) for the MusicRadar library." >&2
 fi
 
 export LD_LIBRARY_PATH="/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"

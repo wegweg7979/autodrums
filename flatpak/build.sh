@@ -22,14 +22,88 @@ cmake --build /tmp/build-flatpak
 cmake --install /tmp/build-flatpak
 mkdir -p /out/lib /out/plugins/platforms /out/plugins/imageformats /out/qml
 cp -a /usr/lib64/libQt6*.so.6* /out/lib/
-cp -a /usr/lib64/libSDL2_mixer-2.0.so.0* /out/lib/ 2>/dev/null || true
-cp -a /usr/lib64/libopus.so.0* /usr/lib64/libvorbis.so.0* /usr/lib64/libFLAC.so* /usr/lib64/libmpg123.so.0* /usr/lib64/libmodplug.so.1* /usr/lib64/libsamplerate.so.0* /usr/lib64/libsharedbuffer.so.0* /out/lib/ 2>/dev/null || true
-cp -a /usr/lib64/libgssapi_krb5.so.2* /usr/lib64/libkrb5.so.3* /usr/lib64/libk5crypto.so.3* /usr/lib64/libkrb5support.so.0* /usr/lib64/libcom_err.so.2* /out/lib/ 2>/dev/null || true
-cp -a /usr/lib64/libicu*.so.* /out/lib/ 2>/dev/null || true
-cp -a /usr/lib64/libdouble-conversion.so.3* /usr/lib64/libpcre2-16.so.0* /usr/lib64/libzstd.so.1* /usr/lib64/libsqlite3.so.0* /out/lib/ 2>/dev/null || true
-cp -a /usr/lib64/libb2.so.1* /usr/lib64/libz.so.2* /usr/lib64/liblzma.so.5* /usr/lib64/libbz2.so.1.0* /usr/lib64/libssl.so.3* /usr/lib64/libcrypto.so.3* /usr/lib64/libssl.so.4* /usr/lib64/libcrypto.so.4* /usr/lib64/libgcrypt.so.20* /usr/lib64/libgnutls.so.30* /usr/lib64/libtasn1.so.6* /usr/lib64/libnettle.so.9* /usr/lib64/libp11-kit.so.0* /usr/lib64/libunistring.so.2* /usr/lib64/libidn2.so.0* /usr/lib64/libpsl.so.5* /usr/lib64/libbrotli.so.1* /usr/lib64/liblz4.so.1* /usr/lib64/libxml2.so.2* /usr/lib64/libkeyutils.so.1* /out/lib/ 2>/dev/null || true
+# The Fedora libSDL2 is sdl2-compat: it dlopen()s libSDL3.so.0 at runtime, so
+# SDL3 must be staged too or every launch aborts with "Failed loading SDL3
+# library" (verified in a bare container). Its own deps join the closure.
+cp -a /usr/lib64/libSDL2_mixer-2.0.so.0* /usr/lib64/libSDL2-2.0.so.0* /usr/lib64/libSDL3.so.0* /out/lib/
 cp -a /usr/lib64/qt6/plugins/. /out/plugins/
 cp -a /usr/lib64/qt6/qml/. /out/qml/
+# Codec libraries SDL_mixer dlopen()s at runtime; they never appear in any
+# DT_NEEDED closure, so copy them explicitly (only what this Fedora ships).
+for pat in "libopus.so.0*" "libvorbis*.so.0*" "libogg.so.0*" "libFLAC.so*" "libmpg123.so.0*"; do
+    for f in /usr/lib64/$pat; do
+        [ -e "$f" ] && cp -a "$f" /out/lib/
+    done
+done
+# Dependency closure of the binary, the staged libraries and every staged
+# plugin: copy each resolved library (and its symlink target) into /out/lib,
+# except the glibc core the 26.08 runtime already provides. The previous
+# hand-maintained list had rotted: several patterns matched nothing and
+# real needs (libduktape for QtQml, libcurl for QtNetwork, ...) were absent.
+python3 - <<PYEOF
+import os, subprocess, sys
+
+skip = {"libc.so.6", "libm.so.6", "libpthread.so.0", "libdl.so.2", "librt.so.1",
+        "libgcc_s.so.1", "libresolv.so.2", "ld-linux-x86-64.so.2", "linux-vdso.so.1"}
+roots = ["/out/bin/autodrums"]
+for base in ("/out/lib", "/out/plugins"):
+    for dirpath, _dirs, files in os.walk(base):
+        roots += [os.path.join(dirpath, f) for f in files if ".so" in f]
+
+seen = set()
+queue = list(roots)
+while queue:
+    path = queue.pop()
+    real = os.path.realpath(path)
+    if real in seen or not os.path.exists(path):
+        continue
+    seen.add(real)
+    try:
+        out = subprocess.run(["ldd", path], capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        continue
+    for line in out.splitlines():
+        parts = line.split()
+        for token in parts:
+            if token.startswith("/") and os.path.basename(token) not in skip:
+                dest = "/out/lib/" + os.path.basename(token)
+                if not os.path.exists(dest):
+                    import shutil
+                    try:
+                        shutil.copy2(token, dest + ".tmp")
+                        os.replace(dest + ".tmp", dest)
+                    except Exception as e:
+                        print("closure: could not copy", token, e, file=sys.stderr)
+                    target = os.path.realpath(token)
+                    tdest = "/out/lib/" + os.path.basename(target)
+                    if target != token and not os.path.exists(tdest):
+                        try:
+                            shutil.copy2(target, tdest)
+                        except Exception:
+                            pass
+                    try:
+                        os.symlink(os.path.basename(target), dest) if not os.path.exists(dest) else None
+                    except Exception:
+                        pass
+                queue.append(dest)
+
+# Report anything still unresolved that is not runtime-provided.
+missing = set()
+for path in roots:
+    if not os.path.exists(path):
+        continue
+    try:
+        out = subprocess.run(["readelf", "-d", path], capture_output=True, text=True, timeout=30).stdout
+    except Exception:
+        continue
+    for line in out.splitlines():
+        if "(NEEDED)" in line:
+            soname = line.split("[")[-1].rstrip("]")
+            if soname not in skip and not os.path.exists("/out/lib/" + soname):
+                missing.add(soname)
+if missing:
+    print("closure: still missing (runtime must provide):", " ".join(sorted(missing)), file=sys.stderr)
+PYEOF
 # The F42 qmldir prefers a qrc copy of the module that has no plugin; drop
 # the prefer line and also expose the plugin on the plugin path.
 sed -i "/^prefer /d" /out/qml/QtQuick/Controls/qmldir

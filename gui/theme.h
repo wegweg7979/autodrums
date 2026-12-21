@@ -7,6 +7,8 @@
 #include <QString>
 #include <QTimer>
 
+#include <memory>
+
 // Follows the live Omarchy theme: the few colours this window needs plus
 // Hyprland's window rounding. Omarchy replaces the theme directory's contents on
 // a switch (files rewritten and re-symlinked), so the watcher is re-armed on
@@ -71,6 +73,7 @@ private:
 
     QString m_currentDirectory;
     QString m_hyprctl;
+    std::unique_ptr<QProcess> m_roundingProc;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QTimer m_roundingPoll;

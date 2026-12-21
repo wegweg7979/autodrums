@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.wegweg7979.autodrums</id>
+  <name>autodrums</name>
+  <summary>Randomized drum machine</summary>
+  <description>
+    <p>Play non-repeating drum beats. autodrums combines a step sequencer
+    with adjustable randomness — random step skips, silences and sample
+    swaps — so every pass through the pattern sounds different.</p>
+    <p>It ships with a built-in synthesized kit and also pools your own
+    drum samples (WAV, OGG, FLAC or MP3) by instrument.</p>
+  </description>
+  <developer id="io.github.wegweg7979">
+    <name>Alexander F. Rødseth</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-3-Clause</project_license>
+  <url type="homepage">https://github.com/wegweg7979/autodrums</url>
+  <launchable type="desktop-id">io.github.wegweg7979.autodrums.desktop</launchable>
+  <provides>
+    <binary>autodrums</binary>
+  </provides>
+  <categories>
+    <category>Audio</category>
+    <category>AudioVideo</category>
+  </categories>
+  <releases>
+    <release version="1.3.0" date="2026-12-21">
+      <description>
+        <p>Synthesized fallback kit (plays without downloading samples),
+        musical BPM display with tap tempo and swing, adjustable randomness
+        amounts, drag-paintable steps with accents, preset manager,
+        reloadable sample library, and a much larger classified sample pool.
+        Settings now persist as one JSON blob.</p>
+      </description>
+    </release>
+  </releases>
+</component>

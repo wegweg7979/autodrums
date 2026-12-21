@@ -6,25 +6,48 @@ Window {
     id: root
     readonly property int laneCount: drum.laneCount
     readonly property int stepCount: drum.stepCount
+    readonly property var laneNames: drum.laneNames
+    readonly property var laneKeys: drum.laneKeys
     readonly property var laneLabels: ["K", "S", "H", "C", "T", "R", "O"]
-    readonly property var laneNames: ["KICK", "SNARE", "HAT", "CRASH", "TOM", "RIDE", "OPHAT"]
-    readonly property var laneKeys: ["A", "W/F", "S", "D", "Q", "E", "X"]
     readonly property var laneColors: ["#f7768e", "#e0af68", "#9ece6a", "#bb9af7", "#7aa2f7", "#7dcfff", "#ff9e64"]
     readonly property var padNames: ["KICK", "SNARE", "HAT", "CRASH", "TOM", "RIDE", "OPHAT", "DELAY"]
     readonly property var padKeys: ["A", "W/F", "S", "D", "Q", "E", "X", "RET"]
+    readonly property int panelRadius: theme.radius > 0 ? Math.min(theme.radius, 14) : 10
+    property int paintState: 0
+
+    function stateOf(ch) {
+        if (ch === " ")
+            return 0;
+        return ch === ch.toLowerCase() ? 1 : 2;
+    }
 
     width: 1040
-    height: 700
-    minimumWidth: 900
-    minimumHeight: 620
+    height: 800
+    minimumWidth: 920
+    minimumHeight: 700
     title: "autodrums"
     visible: true
     color: theme.darkerBackground
 
+    // Feed the theme into the Basic-style controls (buttons, sliders,
+    // combos, popups). Bound to the live theme, so an Omarchy theme switch
+    // recolors the widgets too, not just the hand-drawn parts.
+    palette.window: theme.darkerBackground
+    palette.windowText: theme.brightForeground
+    palette.base: theme.darkBackground
+    palette.alternateBase: theme.background
+    palette.text: theme.foreground
+    palette.button: theme.lighterBackground
+    palette.buttonText: theme.brightForeground
+    palette.highlight: theme.accent
+    palette.highlightedText: theme.darkerBackground
+    palette.mid: theme.muted
+    palette.placeholderText: theme.muted
+
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: 16
-        spacing: 12
+        spacing: 8
 
         // Header
         RowLayout {
@@ -44,6 +67,12 @@ Window {
                 font.pointSize: 10
             }
             Item { Layout.fillWidth: true }
+            Rectangle {
+                width: 8
+                height: 8
+                radius: 4
+                color: drum.playing ? theme.green : theme.muted
+            }
             Text {
                 text: drum.playing ? "PLAYING" : "PAUSED"
                 color: drum.playing ? theme.green : theme.muted
@@ -61,6 +90,37 @@ Window {
             }
         }
 
+        // No library found: the built-in synth kit is playing instead.
+        Rectangle {
+            visible: drum.usingSynthFallback
+            Layout.fillWidth: true
+            Layout.preferredHeight: visible ? 36 : 0
+            radius: root.panelRadius
+            color: theme.darkBackground
+            border.width: 1
+            border.color: theme.yellow
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 8
+                spacing: 10
+                Text {
+                    text: "No samples in " + drum.samplesDirPath + " — synthetic kit active. Fetch samples or put WAV/OGG files there, then reload."
+                    color: theme.yellow
+                    font.family: theme.fontFamily
+                    font.pointSize: 9
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                }
+                Button {
+                    text: "RELOAD SAMPLES"
+                    focusPolicy: Qt.NoFocus
+                    font.pointSize: 9
+                    onClicked: drum.reloadSamples()
+                }
+            }
+        }
+
         // Pads
         RowLayout {
             id: padRow
@@ -72,32 +132,36 @@ Window {
                     id: pad
                     required property int index
                     readonly property int padLane: index === 7 ? 1 : index
-                    readonly property bool hit: drum.hitLane === padLane
+                    readonly property bool hit: (drum.hitMask & (1 << padLane)) !== 0
 
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     Layout.preferredWidth: 118
-                    Layout.preferredHeight: 72
-                    radius: 10
-                    color: hit ? theme.lighterBackground : theme.darkBackground
+                    Layout.preferredHeight: 66
+                    radius: root.panelRadius
+                    color: padMouse.pressed || hit ? theme.lighterBackground : theme.darkBackground
                     border.width: hit ? 2 : 1
                     border.color: index === 7 ? theme.muted : laneColors[padLane]
                     MouseArea {
+                        id: padMouse
                         anchors.fill: parent
                         onClicked: drum.playPad(pad.index)
                     }
                     ColumnLayout {
-                        anchors.centerIn: parent
-                        width: 110
+                        anchors.fill: parent
+                        anchors.margins: 6
                         spacing: 2
                         Text {
-                            width: parent.width
+                            Layout.fillWidth: true
                             text: padNames[pad.index]
                             color: theme.brightForeground
                             font.family: theme.fontFamily
                             font.pointSize: 10
                             horizontalAlignment: Text.AlignHCenter
+                            elide: Text.ElideRight
                         }
                         Text {
-                            width: parent.width
+                            Layout.fillWidth: true
                             text: padKeys[pad.index]
                             color: pad.index === 7 ? theme.muted : laneColors[pad.padLane]
                             font.family: theme.fontFamily
@@ -112,8 +176,8 @@ Window {
         // Step grid
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: 300
-            radius: 12
+            Layout.preferredHeight: 248
+            radius: root.panelRadius
             color: theme.darkBackground
             border.width: 1
             border.color: theme.muted
@@ -125,65 +189,87 @@ Window {
 
                 RowLayout {
                     spacing: 4
+                    Layout.fillWidth: true
                     Text {
                         text: "STEP"
                         color: theme.muted
                         font.family: theme.fontFamily
                         font.pointSize: 9
-                        Layout.preferredWidth: 36
+                        Layout.preferredWidth: 52
                     }
                     Repeater {
                         model: stepCount
                         delegate: Text {
                             required property int index
                             text: index + 1
-                            color: index === drum.currentStep ? theme.accent : theme.muted
+                            color: index === drum.currentStep ? theme.accent
+                                  : index % 4 === 0 ? theme.foreground : theme.muted
                             font.family: theme.fontFamily
                             font.pointSize: 9
                             horizontalAlignment: Text.AlignHCenter
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                         }
                     }
                 }
 
                 Repeater {
                     model: laneCount
-                    delegate: ColumnLayout {
-                        id: laneCol
+                    delegate: RowLayout {
+                        id: laneRow
                         required property int index
                         readonly property int lane: index
+                        spacing: 4
                         Layout.fillWidth: true
-                        spacing: 2
 
-                        RowLayout {
-                            spacing: 4
-                            Text {
-                                text: laneLabels[laneCol.lane]
-                                color: laneColors[laneCol.lane]
-                                font.family: theme.fontFamily
-                                font.pointSize: 10
-                                Layout.preferredWidth: 36
-                            }
-                            Repeater {
-                                model: stepCount
-                                delegate: Rectangle {
-                                    id: cell
-                                    required property int index
-                                    readonly property int step: index
-                                    readonly property bool lit: drum.grid[laneCol.lane][step] !== " "
-                                    readonly property bool current: step === drum.currentStep
-                                    readonly property bool hit: drum.hitLane === laneCol.lane && drum.hitStep === step
+                        Text {
+                            text: laneLabels[laneRow.lane]
+                            color: laneColors[laneRow.lane]
+                            font.family: theme.fontFamily
+                            font.pointSize: 11
+                            font.bold: true
+                            Layout.preferredWidth: 52
+                        }
+                        Repeater {
+                            model: stepCount
+                            delegate: Rectangle {
+                                id: cell
+                                required property int index
+                                readonly property int step: index
+                                readonly property string ch: drum.grid[laneRow.lane][step]
+                                readonly property int state: root.stateOf(ch)
+                                readonly property bool current: step === drum.currentStep
+                                readonly property bool hit: drum.hitStep === step
+                                                            && (drum.hitMask & (1 << laneRow.lane)) !== 0
 
-                                    Layout.fillWidth: true
-                                    Layout.preferredHeight: 22
-                                    radius: 4
-                                    color: hit ? theme.lighterBackground : (lit ? laneColors[laneCol.lane] : theme.darkerBackground)
-                                    border.width: 1
-                                    border.color: current ? theme.accent : (lit ? laneColors[laneCol.lane] : theme.muted)
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: drum.toggleCell(laneCol.lane, cell.step)
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.preferredHeight: 24
+                                radius: 5
+                                color: hit ? theme.lighterBackground
+                                     : state === 2 ? laneColors[laneRow.lane]
+                                     : state === 1 ? laneColors[laneRow.lane]
+                                     : theme.darkerBackground
+                                opacity: state === 1 ? 0.75 : 1.0
+                                border.width: current ? 2 : 1
+                                border.color: current ? theme.accent
+                                            : state > 0 ? theme.darkerBackground
+                                            : theme.muted
+                                MouseArea {
+                                    anchors.fill: parent
+                                    onPressed: function (mouse) {
+                                        root.paintState = (root.stateOf(cell.ch) + 1) % 3;
+                                        drum.beginStroke();
+                                        drum.setCellState(laneRow.lane, cell.step, root.paintState);
+                                        if (root.paintState > 0)
+                                            drum.playPad(laneRow.lane);
+                                        mouse.accepted = true;
                                     }
+                                    onEntered: {
+                                        if (pressed)
+                                            drum.setCellState(laneRow.lane, cell.step, root.paintState);
+                                    }
+                                    onReleased: drum.endStroke()
                                 }
                             }
                         }
@@ -192,208 +278,328 @@ Window {
             }
         }
 
-        // Transport + settings
+        // Transport: play, tempo (musical bpm), tap, swing
         RowLayout {
             Layout.fillWidth: true
             spacing: 16
 
+            Button {
+                text: drum.playing ? "PAUSE" : "▶ PLAY"
+                focusPolicy: Qt.NoFocus
+                Layout.preferredWidth: 120
+                Layout.preferredHeight: 40
+                font.pointSize: 11
+                font.bold: true
+                onClicked: drum.togglePlay()
+            }
+
             ColumnLayout {
-                spacing: 6
-                Layout.preferredWidth: 440
-                Text {
-                    text: "TEMPO"
-                    color: theme.muted
-                    font.family: theme.fontFamily
-                    font.pointSize: 9
+                spacing: 2
+                Layout.fillWidth: true
+                RowLayout {
+                    spacing: 8
+                    Text {
+                        text: "TEMPO"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Text {
+                        text: Math.round(drum.bpm) + " steps/min"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 8
+                    }
                 }
                 RowLayout {
                     spacing: 8
                     Slider {
                         id: tempoSlider
                         from: 20
-                        to: 1000
-                        value: drum.bpm
-                        onValueChanged: {
-                            if (Math.abs(drum.bpm - value) > 1e-6)
-                                drum.bpm = value
-                        }
+                        to: 250
+                        stepSize: 1
+                        focusPolicy: Qt.NoFocus
+                        value: drum.musicalBpm
+                        onMoved: drum.musicalBpm = value
                         Layout.fillWidth: true
                     }
                     Text {
-                        text: drum.bpm.toFixed(0)
+                        text: Math.round(drum.musicalBpm) + " BPM"
                         color: theme.brightForeground
                         font.family: theme.fontFamily
-                        font.pointSize: 11
-                        Layout.preferredWidth: 44
-                        horizontalAlignment: Text.AlignHCenter
-                    }
-                }
-                RowLayout {
-                    spacing: 8
-                    Button {
-                        text: drum.playing ? "PAUSE" : "PLAY"
-                        onClicked: drum.togglePlay()
-                        Layout.fillWidth: true
+                        font.pointSize: 13
+                        font.bold: true
+                        Layout.preferredWidth: 86
                     }
                     Button {
-                        text: "RANDOM SAMPLES"
-                        onClicked: drum.randomizeSamples()
-                    }
-                    Button {
-                        text: "FIX SAMPLES"
-                        onClicked: drum.fixSamples()
+                        text: "TAP"
+                        focusPolicy: Qt.NoFocus
+                        onClicked: drum.tapTempo()
                     }
                 }
             }
 
             ColumnLayout {
-                spacing: 4
-                Layout.fillWidth: true
-                Text {
-                    text: "OUTPUT (SAMPLES)"
-                    color: theme.muted
-                    font.family: theme.fontFamily
-                    font.pointSize: 9
-                }
-                Text {
-                    text: drum.output
-                    color: theme.brightForeground
-                    font.family: theme.fontFamily
-                    font.pointSize: 10
-                    elide: Text.ElideRight
-                    wrapMode: Text.WordWrap
-                }
+                spacing: 2
+                Layout.preferredWidth: 190
                 RowLayout {
                     spacing: 8
-                    Button {
-                        text: "UNDO"
-                        enabled: drum.canUndo
-                        onClicked: drum.undo()
+                    Text {
+                        text: "SWING"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
                     }
-                    Button {
-                        text: "REDO"
-                        enabled: drum.canRedo
-                        onClicked: drum.redo()
+                    Text {
+                        text: Math.round(drum.swing * 100) + "%"
+                        color: theme.brightForeground
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
                     }
-                    Button {
-                        text: "RANDOM PATTERN"
-                        onClicked: drum.randomizePattern()
-                    }
-                    Button {
-                        text: "CLEAR GRID"
-                        onClicked: drum.clearGrid()
-                    }
+                }
+                Slider {
+                    from: 0
+                    to: 50
+                    stepSize: 1
+                    focusPolicy: Qt.NoFocus
+                    value: Math.round(drum.swing * 100)
+                    onMoved: drum.swing = value / 100
+                    Layout.fillWidth: true
                 }
             }
         }
 
-        // Randomisation options
+        // Randomness amounts
         RowLayout {
             Layout.fillWidth: true
-            spacing: 32
+            spacing: 24
 
-            Item {
-                id: chkSkip
-                width: 210
-                height: 24
-                property bool checked: drum.randomSkip
-                Rectangle {
-                    x: 0
-                    y: 4
-                    width: 16
-                    height: 16
-                    radius: 3
-                    color: chkSkip.checked ? theme.accent : "transparent"
-                    border.width: 1
-                    border.color: theme.muted
+            ColumnLayout {
+                spacing: 2
+                Layout.fillWidth: true
+                RowLayout {
+                    spacing: 8
                     Text {
-                        text: chkSkip.checked ? "✓" : ""
-                        color: theme.background
-                        anchors.centerIn: parent
-                        font.pointSize: 10
+                        text: "RANDOM SKIP"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Text {
+                        text: Math.round(drum.skipAmount * 100) + "%"
+                        color: theme.brightForeground
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: "shift"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 8
                     }
                 }
-                Text {
-                    text: "random skip"
-                    color: theme.brightForeground
-                    font.family: theme.fontFamily
-                    font.pointSize: 10
-                    x: 24
-                    y: 4
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: drum.randomSkip = !drum.randomSkip
+                Slider {
+                    from: 0
+                    to: 100
+                    focusPolicy: Qt.NoFocus
+                    value: Math.round(drum.skipAmount * 100)
+                    onMoved: drum.skipAmount = value / 100
+                    Layout.fillWidth: true
                 }
             }
 
-            Item {
-                id: chkSilence
-                width: 230
-                height: 24
-                property bool checked: drum.randomSilence
-                Rectangle {
-                    x: 0
-                    y: 4
-                    width: 16
-                    height: 16
-                    radius: 3
-                    color: chkSilence.checked ? theme.accent : "transparent"
-                    border.width: 1
-                    border.color: theme.muted
+            ColumnLayout {
+                spacing: 2
+                Layout.fillWidth: true
+                RowLayout {
+                    spacing: 8
                     Text {
-                        text: chkSilence.checked ? "✓" : ""
-                        color: theme.background
-                        anchors.centerIn: parent
-                        font.pointSize: 10
+                        text: "RANDOM SILENCE"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Text {
+                        text: (drum.silenceAmount * 100).toFixed(1) + "%"
+                        color: theme.brightForeground
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: "rest"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 8
                     }
                 }
-                Text {
-                    text: "random silence"
-                    color: theme.brightForeground
-                    font.family: theme.fontFamily
-                    font.pointSize: 10
-                    x: 24
-                    y: 4
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: drum.randomSilence = !drum.randomSilence
+                Slider {
+                    from: 0
+                    to: 25
+                    stepSize: 0.1
+                    focusPolicy: Qt.NoFocus
+                    value: drum.silenceAmount * 100
+                    onMoved: drum.silenceAmount = value / 100
+                    Layout.fillWidth: true
                 }
             }
 
-            Item {
-                id: chkSamples
-                width: 220
-                height: 24
-                property bool checked: drum.randomSamples
-                Rectangle {
-                    x: 0
-                    y: 4
-                    width: 16
-                    height: 16
-                    radius: 3
-                    color: chkSamples.checked ? theme.accent : "transparent"
-                    border.width: 1
-                    border.color: theme.muted
+            ColumnLayout {
+                spacing: 2
+                Layout.fillWidth: true
+                RowLayout {
+                    spacing: 8
                     Text {
-                        text: chkSamples.checked ? "✓" : ""
-                        color: theme.background
-                        anchors.centerIn: parent
-                        font.pointSize: 10
+                        text: "RANDOM SAMPLES"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Text {
+                        text: Math.round(drum.samplesAmount * 100) + "%"
+                        color: theme.brightForeground
+                        font.family: theme.fontFamily
+                        font.pointSize: 9
+                    }
+                    Item { Layout.fillWidth: true }
+                    Text {
+                        text: "swap"
+                        color: theme.muted
+                        font.family: theme.fontFamily
+                        font.pointSize: 8
                     }
                 }
+                Slider {
+                    from: 0
+                    to: 100
+                    focusPolicy: Qt.NoFocus
+                    value: Math.round(drum.samplesAmount * 100)
+                    onMoved: drum.samplesAmount = value / 100
+                    Layout.fillWidth: true
+                }
+            }
+        }
+
+        // Pattern actions + presets
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+
+            Button {
+                text: "UNDO"
+                focusPolicy: Qt.NoFocus
+                enabled: drum.canUndo
+                onClicked: drum.undo()
+            }
+            Button {
+                text: "REDO"
+                focusPolicy: Qt.NoFocus
+                enabled: drum.canRedo
+                onClicked: drum.redo()
+            }
+            Button {
+                text: "RANDOM PATTERN"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.randomizePattern()
+            }
+            Button {
+                text: "CLEAR"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.clearGrid()
+            }
+            Button {
+                text: "RANDOM SAMPLES"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.randomizeSamples()
+            }
+            Button {
+                text: "FIX SAMPLES"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.fixSamples()
+            }
+            Item { Layout.fillWidth: true }
+            Button {
+                text: "RELOAD SAMPLES"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.reloadSamples()
+            }
+        }
+
+        // Presets
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "PRESET"
+                color: theme.muted
+                font.family: theme.fontFamily
+                font.pointSize: 9
+            }
+            ComboBox {
+                id: presetCombo
+                model: drum.presets
+                focusPolicy: Qt.NoFocus
+                currentIndex: drum.presets.indexOf(drum.preset)
+                onActivated: drum.loadPreset(textAt(currentIndex))
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                font.pointSize: 9
+            }
+            TextField {
+                id: presetField
+                placeholderText: "new preset name"
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                font.pointSize: 9
+                selectByMouse: true
+                onAccepted: {
+                    if (text.trim() !== "")
+                        drum.savePreset(text);
+                }
+            }
+            Button {
+                text: "SAVE"
+                focusPolicy: Qt.NoFocus
+                onClicked: drum.savePreset(presetField.text)
+            }
+            Button {
+                text: "DELETE"
+                focusPolicy: Qt.NoFocus
+                enabled: presetCombo.currentIndex >= 0
+                onClicked: drum.deletePreset(presetCombo.textAt(presetCombo.currentIndex))
+            }
+        }
+
+        // Current sample per lane
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "SOUND"
+                color: theme.muted
+                font.family: theme.fontFamily
+                font.pointSize: 9
+            }
+            Item {
+                Layout.fillWidth: true
+                implicitHeight: outputText.implicitHeight
                 Text {
-                    text: "random samples"
-                    color: theme.brightForeground
+                    id: outputText
+                    anchors.fill: parent
+                    text: drum.output
+                    color: theme.foreground
                     font.family: theme.fontFamily
-                    font.pointSize: 10
-                    x: 24
-                    y: 4
+                    font.pointSize: 9
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
                 }
                 MouseArea {
                     anchors.fill: parent
-                    onClicked: drum.randomSamples = !drum.randomSamples
+                    hoverEnabled: true
+                    ToolTip.visible: containsMouse
+                    ToolTip.text: drum.output
+                    ToolTip.delay: 400
                 }
             }
         }
@@ -407,7 +613,7 @@ Window {
 
             GridLayout {
                 columns: 7
-                columnSpacing: 6
+                columnSpacing: 8
                 rowSpacing: 8
                 width: laneScroll.width
 
@@ -417,23 +623,26 @@ Window {
                         id: laneSettings
                         required property int index
                         readonly property int lane: index
-                        Layout.preferredWidth: 140
-                        Layout.minimumWidth: 130
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredWidth: 120
                         spacing: 4
 
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 4
                             Text {
-                                text: laneLabels[laneSettings.lane] + " " + laneNames[laneSettings.lane]
+                                text: laneNames[laneSettings.lane]
                                 color: laneColors[laneSettings.lane]
                                 font.family: theme.fontFamily
                                 font.pointSize: 9
+                                font.bold: true
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                             }
                             Text {
-                                text: laneKeys[laneSettings.lane]
+                                text: Math.round(drum.volumes[laneSettings.lane] * 100) + "%"
                                 color: theme.muted
                                 font.family: theme.fontFamily
                                 font.pointSize: 8
@@ -442,55 +651,62 @@ Window {
                         Slider {
                             from: 0
                             to: 1
+                            stepSize: 0.01
+                            focusPolicy: Qt.NoFocus
                             value: drum.volumes[laneSettings.lane]
-                            onValueChanged: {
-                                if (Math.abs(drum.volumes[laneSettings.lane] - value) > 1e-6)
-                                    drum.setVolume(laneSettings.lane, value)
-                            }
+                            onMoved: drum.setVolume(laneSettings.lane, value)
                             Layout.fillWidth: true
                         }
                         ComboBox {
                             id: sampleCombo
                             model: drum.sampleOptions[laneSettings.lane]
                             currentIndex: drum.sampleIndices[laneSettings.lane]
+                            focusPolicy: Qt.NoFocus
                             onActivated: drum.setSample(laneSettings.lane, currentIndex)
-                            Layout.preferredWidth: 136
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             font.pointSize: 8
-                        }
-                        Connections {
-                            target: drum
-                            function onSampleIndicesChanged() {
-                                sampleCombo.currentIndex = drum.sampleIndices[laneSettings.lane]
-                            }
                         }
                     }
                 }
             }
         }
+
+        Text {
+            text: "click cell: hit → accent → off · drag to paint · space play · M/N tempo · ctrl+z undo · ctrl+r random pattern · esc quit"
+            color: theme.muted
+            font.family: theme.fontFamily
+            font.pointSize: 8
+            elide: Text.ElideRight
+            Layout.fillWidth: true
+        }
     }
 
-    // Keyboard shortcuts (work regardless of which control has focus)
-    Shortcut { sequence: "Space"; onActivated: drum.togglePlay() }
-    Shortcut { sequence: "P"; onActivated: drum.togglePlay() }
-    Shortcut { sequence: "M"; onActivated: drum.bpm = Math.min(1000, drum.bpm + 10) }
-    Shortcut { sequence: "N"; onActivated: drum.bpm = Math.max(20, drum.bpm - 10) }
-    Shortcut { sequence: "A"; onActivated: drum.playPad(0) }
-    Shortcut { sequence: "W"; onActivated: drum.playPad(1) }
-    Shortcut { sequence: "F"; onActivated: drum.playPad(1) }
-    Shortcut { sequence: "S"; onActivated: drum.playPad(2) }
-    Shortcut { sequence: "D"; onActivated: drum.playPad(3) }
-    Shortcut { sequence: "Q"; onActivated: drum.playPad(4) }
-    Shortcut { sequence: "E"; onActivated: drum.playPad(5) }
-    Shortcut { sequence: "X"; onActivated: drum.playPad(6) }
-    Shortcut { sequence: "Return"; onActivated: drum.playPad(7) }
-    Shortcut { sequence: "I"; onActivated: drum.randomSkip = !drum.randomSkip }
-    Shortcut { sequence: "J"; onActivated: drum.randomSilence = !drum.randomSilence }
-    Shortcut { sequence: "R"; onActivated: drum.randomizeSamples() }
-    Shortcut { sequence: "Ctrl+R"; onActivated: drum.randomizePattern() }
-    Shortcut { sequence: "Y"; onActivated: drum.fixSamples() }
-    Shortcut { sequence: "V"; onActivated: drum.playSaw() }
-    Shortcut { sequence: "B"; onActivated: drum.playKick() }
-    Shortcut { sequence: "O"; onActivated: drum.outputIndices() }
-    Shortcut { sequence: "Escape"; onActivated: Qt.application.quit() }
+    // Keyboard shortcuts (disabled while a preset name is being typed, so
+    // letters and space reach the text field instead of triggering drums)
+    Shortcut { sequence: "Space"; enabled: !presetField.activeFocus; onActivated: drum.togglePlay() }
+    Shortcut { sequence: "P"; enabled: !presetField.activeFocus; onActivated: drum.togglePlay() }
+    Shortcut { sequence: "M"; enabled: !presetField.activeFocus; onActivated: drum.musicalBpm = Math.min(250, drum.musicalBpm + 1) }
+    Shortcut { sequence: "N"; enabled: !presetField.activeFocus; onActivated: drum.musicalBpm = Math.max(20, drum.musicalBpm - 1) }
+    Shortcut { sequence: "A"; enabled: !presetField.activeFocus; onActivated: drum.playPad(0) }
+    Shortcut { sequence: "W"; enabled: !presetField.activeFocus; onActivated: drum.playPad(1) }
+    Shortcut { sequence: "F"; enabled: !presetField.activeFocus; onActivated: drum.playPad(1) }
+    Shortcut { sequence: "S"; enabled: !presetField.activeFocus; onActivated: drum.playPad(2) }
+    Shortcut { sequence: "D"; enabled: !presetField.activeFocus; onActivated: drum.playPad(3) }
+    Shortcut { sequence: "Q"; enabled: !presetField.activeFocus; onActivated: drum.playPad(4) }
+    Shortcut { sequence: "E"; enabled: !presetField.activeFocus; onActivated: drum.playPad(5) }
+    Shortcut { sequence: "X"; enabled: !presetField.activeFocus; onActivated: drum.playPad(6) }
+    Shortcut { sequence: "Return"; enabled: !presetField.activeFocus; onActivated: drum.playPad(7) }
+    Shortcut { sequence: "I"; enabled: !presetField.activeFocus; onActivated: drum.randomSkip = !drum.randomSkip }
+    Shortcut { sequence: "J"; enabled: !presetField.activeFocus; onActivated: drum.randomSilence = !drum.randomSilence }
+    Shortcut { sequence: "R"; enabled: !presetField.activeFocus; onActivated: drum.randomizeSamples() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !presetField.activeFocus; onActivated: drum.randomizePattern() }
+    Shortcut { sequence: "Ctrl+Z"; enabled: !presetField.activeFocus; onActivated: drum.undo() }
+    Shortcut { sequence: "Ctrl+Y"; enabled: !presetField.activeFocus; onActivated: drum.redo() }
+    Shortcut { sequence: "Ctrl+Shift+Z"; enabled: !presetField.activeFocus; onActivated: drum.redo() }
+    Shortcut { sequence: "Y"; enabled: !presetField.activeFocus; onActivated: drum.fixSamples() }
+    Shortcut { sequence: "V"; enabled: !presetField.activeFocus; onActivated: drum.playSaw() }
+    Shortcut { sequence: "B"; enabled: !presetField.activeFocus; onActivated: drum.playKick() }
+    Shortcut { sequence: "O"; enabled: !presetField.activeFocus; onActivated: drum.outputIndices() }
+    Shortcut { sequence: "Escape"; enabled: !presetField.activeFocus; onActivated: Qt.application.quit() }
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(autodrums-gui VERSION 1.2.0 LANGUAGES CXX)
+project(autodrums VERSION 1.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,10 +22,15 @@ target_link_libraries(autodrums PRIVATE
   PkgConfig::SDL2_MIXER)
 target_compile_definitions(autodrums PRIVATE AUTODRUMS_VERSION="${PROJECT_VERSION}")
 target_include_directories(autodrums PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/gui)
-set_target_properties(autodrums PROPERTIES
-  INSTALL_RPATH "$ORIGIN/lib"
-  BUILD_RPATH "$ORIGIN/lib")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(autodrums PRIVATE -Wall -Wextra)
+endif()
 install(TARGETS autodrums RUNTIME DESTINATION bin)
+install(FILES flatpak/autodrums.desktop DESTINATION share/applications)
+install(FILES io.github.wegweg7979.autodrums.metainfo.xml DESTINATION share/metainfo)
+install(FILES flatpak/autodrums-icon.png
+        DESTINATION share/icons/hicolor/256x256/apps
+        RENAME io.github.wegweg7979.autodrums.png)
 
 qt_add_qml_module(autodrums
   URI AutoDrums
@@ -38,4 +43,16 @@ enable_testing()
 add_test(NAME autodrums_version COMMAND autodrums --version)
 set_tests_properties(autodrums_version PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
 add_test(NAME autodrums_smoke COMMAND autodrums --status)
-set_tests_properties(autodrums_smoke PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+set_tests_properties(autodrums_smoke PROPERTIES ENVIRONMENT
+  "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-data")
+
+qt_add_executable(autodrums-tests tests/test_core.cpp core.cpp)
+target_include_directories(autodrums-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(autodrums-tests PRIVATE Qt6::Core Qt6::Gui PkgConfig::SDL2_MIXER)
+target_compile_definitions(autodrums-tests PRIVATE AUTODRUMS_VERSION="${PROJECT_VERSION}")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(autodrums-tests PRIVATE -Wall -Wextra)
+endif()
+add_test(NAME autodrums_core COMMAND autodrums-tests)
+set_tests_properties(autodrums_core PROPERTIES ENVIRONMENT
+  "QT_QPA_PLATFORM=offscreen;SDL_AUDIODRIVER=dummy;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-config;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/test-data")

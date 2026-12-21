@@ -1,16 +1,22 @@
 // autodrums-gui — the drum machine window. The beat engine and audio live in
 // core.cpp (DrumModel); this is the QML shell, the single-instance socket and
 // the command line options (--shot for offscreen renders, --status, --demo).
+#include <QColor>
 #include <QCoreApplication>
+#include <QImage>
 #include <QGuiApplication>
 #include <QLocalServer>
 #include <QLocalSocket>
+#include <QPalette>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickStyle>
 #include <QQuickWindow>
 #include <QStandardPaths>
 #include <QTextStream>
 #include <QTimer>
+
+#include <memory>
 
 #include <unistd.h>
 
@@ -18,7 +24,7 @@
 #include "gui/theme.h"
 
 #ifndef AUTODRUMS_VERSION
-#define AUTODRUMS_VERSION "1.2.0"
+#define AUTODRUMS_VERSION "1.3.0"
 #endif
 
 namespace {
@@ -78,16 +84,56 @@ QString instanceSocketPath()
     return runtime + QStringLiteral("/autodrums-gui-%1.sock").arg(QString::number(::getuid()));
 }
 
-bool raiseRunningInstance(const QString &path)
+bool raiseRunningInstance(const QString &path, const QByteArray &payload)
 {
     QLocalSocket socket;
     socket.connectToServer(path);
     if (!socket.waitForConnected(300)) return false;
-    socket.write("raise\n");
+    socket.write(payload);
     socket.flush();
     socket.waitForBytesWritten(300);
     socket.disconnectFromServer();
     return true;
+}
+
+// One command per line: "raise", "play 0,1,7", "beat", "seed". Lets a
+// second invocation drive the running window instead of being dropped.
+QByteArray instancePayload(const Options &options)
+{
+    QByteArray payload = "raise\n";
+    if (!options.playList.isEmpty())
+        payload += "play " + options.playList.toUtf8() + "\n";
+    if (options.beat)
+        payload += "beat\n";
+    if (options.demo)
+        payload += "seed\n";
+    return payload;
+}
+
+void applyInstancePayload(const QByteArray &data, DrumModel &drum, QGuiApplication &app)
+{
+    const QString text = QString::fromUtf8(data);
+    for (const QString &line : text.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+        const QString trimmed = line.trimmed();
+        if (trimmed.startsWith(QStringLiteral("play "))) {
+            for (const auto &part : trimmed.mid(5).split(',', Qt::SkipEmptyParts)) {
+                bool ok = false;
+                const int index = part.trimmed().toInt(&ok);
+                if (ok) drum.playPad(index);
+            }
+        } else if (trimmed == QStringLiteral("beat")) {
+            drum.setPlaying(true);
+        } else if (trimmed == QStringLiteral("seed")) {
+            drum.seed();
+        }
+    }
+    for (QObject *root : app.topLevelWindows()) {
+        if (auto *w = qobject_cast<QQuickWindow *>(root)) {
+            w->show();
+            w->raise();
+            w->requestActivate();
+        }
+    }
 }
 
 } // namespace
@@ -113,8 +159,11 @@ int main(int argc, char *argv[])
         DrumModel model;
         QTextStream out(stdout);
         out << (model.playing() ? "playing" : "paused")
-            << " @ " << QString::number(model.bpm(), 'f', 0) << " bpm"
+            << " @ " << QString::number(model.musicalBpm(), 'f', 0) << " bpm"
+            << " (" << QString::number(model.bpm(), 'f', 0) << " steps/min)"
             << " · step " << (model.currentStep() + 1)
+            << " · " << model.sampleCount() << " samples"
+            << (model.usingSynthFallback() ? " + synth kit" : "")
             << " · " << model.status() << '\n';
         out.flush();
         return 0;
@@ -123,35 +172,54 @@ int main(int argc, char *argv[])
     QGuiApplication app(argc, argv);
     setAppIdentity();
     app.setDesktopFileName(QStringLiteral("autodrums"));
+    // The Basic Quick Controls style follows the application palette, which
+    // we fill from the theme below; the platform default style ignores the
+    // carefully-themed QML and renders light widgets on the dark window.
+    QQuickStyle::setStyle(QStringLiteral("Basic"));
 
+    // Single instance, decided before any model exists: a forwarding
+    // invocation must not load samples or rewrite settings on its way out.
     const QString socketPath = instanceSocketPath();
     QLocalServer server;
-    if (options.shotPath.isEmpty() && !socketPath.isEmpty()) {
-        if (server.listen(socketPath)) {
-            QObject::connect(&server, &QLocalServer::newConnection, &app, [&server, &app]() {
-                while (QLocalSocket *socket = server.nextPendingConnection()) {
-                    QObject::connect(socket, &QLocalSocket::disconnected, socket, &QLocalSocket::deleteLater);
-                    QObject::connect(socket, &QLocalSocket::readyRead, socket, [&app, socket]() {
-                        socket->readAll();
-                        socket->disconnectFromServer();
-                        for (QObject *root : app.topLevelWindows()) {
-                            if (auto *w = qobject_cast<QQuickWindow *>(root)) {
-                                w->show(); w->raise(); w->requestActivate();
-                            }
-                        }
-                    });
-                }
-            });
-        } else if (raiseRunningInstance(socketPath)) {
+    const bool singleInstance = options.shotPath.isEmpty() && !socketPath.isEmpty();
+    if (singleInstance && !server.listen(socketPath)) {
+        if (raiseRunningInstance(socketPath, instancePayload(options)))
             return 0;
-        } else {
-            QLocalServer::removeServer(socketPath);
-            server.listen(socketPath);
-        }
+        QLocalServer::removeServer(socketPath);
+        server.listen(socketPath);
     }
 
     Theme theme;
     DrumModel drum;
+    if (singleInstance && server.isListening()) {
+        QObject::connect(&server, &QLocalServer::newConnection, &app, [&server, &app, &drum]() {
+            while (QLocalSocket *socket = server.nextPendingConnection()) {
+                QObject::connect(socket, &QLocalSocket::disconnected, socket, &QLocalSocket::deleteLater);
+                QObject::connect(socket, &QLocalSocket::readyRead, socket, [&app, &drum, socket]() {
+                    const QByteArray data = socket->readAll();
+                    socket->disconnectFromServer();
+                    applyInstancePayload(data, drum, app);
+                });
+            }
+        });
+    }
+
+    {
+        QPalette palette = app.palette();
+        auto color = [](const QString &hex) { return QColor(hex); };
+        palette.setColor(QPalette::Window, color(theme.darkerBackground()));
+        palette.setColor(QPalette::Base, color(theme.darkBackground()));
+        palette.setColor(QPalette::AlternateBase, color(theme.background()));
+        palette.setColor(QPalette::Text, color(theme.foreground()));
+        palette.setColor(QPalette::WindowText, color(theme.brightForeground()));
+        palette.setColor(QPalette::Button, color(theme.lighterBackground()));
+        palette.setColor(QPalette::ButtonText, color(theme.brightForeground()));
+        palette.setColor(QPalette::Highlight, color(theme.accent()));
+        palette.setColor(QPalette::HighlightedText, color(theme.darkerBackground()));
+        palette.setColor(QPalette::Mid, color(theme.muted()));
+        palette.setColor(QPalette::PlaceholderText, color(theme.muted()));
+        app.setPalette(palette);
+    }
     if (options.demo) drum.seed();
 
     if (!options.playList.isEmpty()) {
@@ -182,11 +250,25 @@ int main(int argc, char *argv[])
     if (!options.shotPath.isEmpty()) {
         auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst());
         window->setVisible(true);
-        QTimer::singleShot(1500, &app, [window, shot = options.shotPath]() {
-            const bool saved = window->grabWindow().save(shot);
-            QTextStream(stderr) << (saved ? "saved " : "could not save ") << shot << '\n';
-            QCoreApplication::exit(saved ? 0 : 1);
-        });
+        // Grabbing before the first frame (or on a slow start) yields a
+        // null image; retry a few times instead of failing outright.
+        auto attempts = std::make_shared<int>(0);
+        auto grabTimer = std::make_shared<QTimer>(&app);
+        QObject::connect(grabTimer.get(), &QTimer::timeout, &app,
+                         [window, shot = options.shotPath, attempts, grabTimer]() {
+                             ++*attempts;
+                             const QImage image = window->grabWindow();
+                             if (!image.isNull() && image.save(shot)) {
+                                 QTextStream(stderr) << "saved " << shot << '\n';
+                                 QCoreApplication::exit(0);
+                                 return;
+                             }
+                             if (*attempts >= 12) {
+                                 QTextStream(stderr) << "could not save " << shot << '\n';
+                                 QCoreApplication::exit(1);
+                             }
+                         });
+        grabTimer->start(200);
     }
     return app.exec();
 }
