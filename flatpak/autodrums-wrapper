@@ -1,0 +1,20 @@
+#!/bin/sh
+# Launch the Qt GUI inside the flatpak. Qt, its plugins and QML modules ship in
+# /app; the drum samples are the user's own and are never bundled. The app
+# finds them under $XDG_DATA_HOME/autodrums/samples (see fetch-samples.sh).
+set -eu
+
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/autodrums"
+mkdir -p "$DATA"
+
+if [ "$#" -eq 0 ] && ! find "$DATA/samples" -type f -name '*.wav' 2>/dev/null | head -n 1 | grep -q '.'; then
+    echo "autodrums: no drum samples in $DATA/samples" >&2
+    echo "Run fetch-samples.sh once (267 MB download), then launch again." >&2
+fi
+
+export LD_LIBRARY_PATH="/app/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export QML_IMPORT_PATH="/app/qml:/app/plugins${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+export QT_QML_IMPORT_PATH="/app/qml:/app/plugins${QT_QML_IMPORT_PATH:+:$QT_QML_IMPORT_PATH}"
+export QT_PLUGIN_PATH="/app/plugins${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"
+
+exec /app/bin/autodrums-qt "$@"

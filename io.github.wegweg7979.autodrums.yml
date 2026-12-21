@@ -1,0 +1,39 @@
+app-id: io.github.wegweg7979.autodrums
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk//26.08
+command: autodrums
+
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --unshare=network
+
+cleanup:
+  - /usr/share/doc
+  - /usr/share/man
+
+modules:
+  - name: qt-runtime
+    buildsystem: simple
+    sources:
+      - type: dir
+        path: flatpak/qt-runtime
+    build-commands:
+      - cp -a . /app
+
+  - name: wrapper
+    buildsystem: simple
+    sources:
+      - type: file
+        path: flatpak/autodrums-wrapper
+      - type: file
+        path: flatpak/autodrums.desktop
+      - type: file
+        path: flatpak/autodrums-icon.png
+    build-commands:
+      - install -Dm0755 autodrums-wrapper /app/bin/autodrums
+      - install -D autodrums.desktop /app/share/applications/io.github.wegweg7979.autodrums.desktop
+      - install -D autodrums-icon.png /app/share/icons/hicolor/256x256/apps/io.github.wegweg7979.autodrums.png

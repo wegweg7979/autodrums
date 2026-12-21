@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=autodrums
+Comment=Randomized drum machine
+Exec=autodrums
+Icon=io.github.wegweg7979.autodrums
+Terminal=false
+Categories=Audio;AudioVideo;

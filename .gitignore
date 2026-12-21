@@ -20,7 +20,7 @@
 *.mod
 *.smod
 
-# Compiled Static libraries
+# Static libraries
 *.lai
 *.la
 *.a
@@ -35,3 +35,13 @@
 autodrums
 musicradar-drum-samples
 .DS_Store
+
+# Build outputs and local flatpak staging
+build/
+build-flatpak/
+flatpak/qt-runtime/
+flatpak/repo/
+*.flatpak
+.flatpak-builder/
+io.github.wegweg7979.autodrums/
+dist/
