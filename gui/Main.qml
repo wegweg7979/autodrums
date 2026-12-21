@@ -14,6 +14,9 @@ Window {
     readonly property var padKeys: ["A", "W/F", "S", "D", "Q", "E", "X", "RET"]
     readonly property int panelRadius: theme.radius > 0 ? Math.min(theme.radius, 14) : 10
     property int paintState: 0
+    // True while a mouse button is held on a grid cell, so entering other
+    // cells paints them too (the pressed button belongs to the origin cell).
+    property bool strokeActive: false
 
     function stateOf(ch) {
         if (ch === " ")
@@ -105,7 +108,9 @@ Window {
                 anchors.rightMargin: 8
                 spacing: 10
                 Text {
-                    text: "No samples in " + drum.samplesDirPath + " — synthetic kit active. Fetch samples or put WAV/OGG files there, then reload."
+                    text: drum.sampleCount === 0
+                          ? "No samples in " + drum.samplesDirPath + " — synthetic kit active. Fetch samples or put WAV/OGG files there, then reload."
+                          : drum.sampleCount + " samples loaded, but some lanes have none — synthetic kit fills the rest. Add samples for those lanes, then reload."
                     color: theme.yellow
                     font.family: theme.fontFamily
                     font.pointSize: 9
@@ -257,8 +262,10 @@ Window {
                                             : theme.muted
                                 MouseArea {
                                     anchors.fill: parent
+                                    hoverEnabled: true
                                     onPressed: function (mouse) {
                                         root.paintState = (root.stateOf(cell.ch) + 1) % 3;
+                                        root.strokeActive = true;
                                         drum.beginStroke();
                                         drum.setCellState(laneRow.lane, cell.step, root.paintState);
                                         if (root.paintState > 0)
@@ -266,10 +273,21 @@ Window {
                                         mouse.accepted = true;
                                     }
                                     onEntered: {
-                                        if (pressed)
+                                        if (root.strokeActive)
                                             drum.setCellState(laneRow.lane, cell.step, root.paintState);
                                     }
-                                    onReleased: drum.endStroke()
+                                    onReleased: {
+                                        if (root.strokeActive) {
+                                            root.strokeActive = false;
+                                            drum.endStroke();
+                                        }
+                                    }
+                                    onCanceled: {
+                                        if (root.strokeActive) {
+                                            root.strokeActive = false;
+                                            drum.endStroke();
+                                        }
+                                    }
                                 }
                             }
                         }

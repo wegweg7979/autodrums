@@ -6,3 +6,4 @@ Exec=autodrums
 Icon=io.github.wegweg7979.autodrums
 Terminal=false
 Categories=Audio;AudioVideo;
+StartupWMClass=io.github.wegweg7979.autodrums

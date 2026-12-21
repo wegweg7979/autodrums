@@ -129,8 +129,8 @@ make samples   # optional: fetch the MusicRadar library (267 MB)
 ```
 
 It requires SDL2 and SDL2_mixer (plus `pkg-config` and a C++20 compiler).
-The same sample directory rules apply (`AUTODRUMS_SAMPLES`, then
-`./musicradar-drum-samples`, `./samples`, the XDG and flatpak data dirs),
+The same sample directory rules apply (`AUTODRUMS_SAMPLES`, then the XDG
+and flatpak data dirs, then `./musicradar-drum-samples`, `./samples`),
 and lanes without files fall back to the synthesized kit. Musical features
 (swing, presets, amounts, drag painting) live in the Qt frontend; the SDL
 player keeps the original keys and randomness — see its header comment.
@@ -142,9 +142,10 @@ while the Qt frontend advances past it as a rest.
 `ctest` runs `--version`, a `--status` smoke test, and a headless core suite
 (`tests/test_core.cpp`) covering the sample classifier, cell cycling with
 undo/redo and drag strokes, tempo/swing/amount clamping, preset round-trips
-(including traversal-name refusal), settings persistence, and the synth
-fallback. It needs no audio device or sample library (dummy SDL driver,
-fixture WAVs in a temp dir).
+(including traversal-name refusal), settings persistence, the synth
+fallback, generated keys before any pad, `fixSamples` keeping the skip/
+silence amounts, and reloading the library mid-playback. It needs no audio
+device or sample library (dummy SDL driver, fixture WAVs in a temp dir).
 
 ## General info
 

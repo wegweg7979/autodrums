@@ -171,7 +171,10 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
     setAppIdentity();
-    app.setDesktopFileName(QStringLiteral("autodrums"));
+    // Must match the installed desktop-file basename (the flatpak and the
+    // CMake install both use the app id) or the compositor cannot associate
+    // the window with its launcher/icon.
+    app.setDesktopFileName(QStringLiteral("io.github.wegweg7979.autodrums"));
     // The Basic Quick Controls style follows the application palette, which
     // we fill from the theme below; the platform default style ignores the
     // carefully-themed QML and renders light widgets on the dark window.

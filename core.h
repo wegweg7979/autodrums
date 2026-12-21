@@ -193,9 +193,11 @@ private:
     struct Generated {
         Mix_Chunk *chunk = nullptr;
         std::unique_ptr<int16_t[]> data;
+        ~Generated();
     };
 
     bool ensureAudio();
+    bool openAudioDevice(bool dummy);
     Mix_Chunk *ensureChunk(int lane, int index);
     Mix_Chunk *chunkForLane(int lane);
     int playChunk(Mix_Chunk *chunk, int volume);
@@ -233,8 +235,11 @@ private:
     std::vector<std::unique_ptr<Generated>> m_generated;
     bool m_sdlOpened = false;
     bool m_mixOpened = false;
+    bool m_usingDummy = false;
+    std::chrono::steady_clock::time_point m_lastAudioRetry{};
     int m_stealChannel = 0;
     int m_realSampleCount = 0;
+    int m_synthLaneCount = 0;
     bool m_usingSynth = false;
     QString m_samplesDir;
 

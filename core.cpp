@@ -346,10 +346,18 @@ DrumModel::DrumModel(QObject *parent)
     loadSettings();
 }
 
+DrumModel::Generated::~Generated()
+{
+    if (chunk) Mix_FreeChunk(chunk);
+}
+
 DrumModel::~DrumModel()
 {
     m_beatTimer.stop();
     saveSettings();
+    // Stop everything that could still be reading a chunk (or its backing
+    // buffer) before freeing them, and only then tear the mixer down.
+    if (m_mixOpened) Mix_HaltChannel(-1);
     m_generated.clear();
     freeAllChunks();
     if (m_mixOpened) {
@@ -386,32 +394,75 @@ QString DrumModel::samplesDir() const
     return candidates.first();
 }
 
+// SDL reads SDL_AUDIODRIVER when the audio subsystem initializes, so the
+// override has to be in place across a subsystem restart and removed again
+// afterwards; leaving it set in the environment would pin every later open
+// to the dummy driver.
+bool DrumModel::openAudioDevice(bool dummy)
+{
+    const QByteArray saved = qgetenv("SDL_AUDIODRIVER");
+    if (dummy) qputenv("SDL_AUDIODRIVER", "dummy");
+    else if (!saved.isEmpty()) qunsetenv("SDL_AUDIODRIVER");
+    if (SDL_WasInit(SDL_INIT_AUDIO)) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    const bool inited = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0;
+    const bool opened = inited && Mix_OpenAudio(kSampleRate, AUDIO_S16SYS, 2, 512) >= 0;
+    if (!saved.isEmpty()) qputenv("SDL_AUDIODRIVER", saved);
+    else qunsetenv("SDL_AUDIODRIVER");
+    m_sdlOpened = true;
+    return opened;
+}
+
 bool DrumModel::ensureAudio()
 {
-    if (m_mixOpened) return true;
-    if (!m_sdlOpened) {
-        if (SDL_Init(SDL_INIT_AUDIO) != 0) {
-            setStatus(QStringLiteral("SDL audio init failed: %1").arg(SDL_GetError()));
-            return false;
+    const auto startUsing = [this]() {
+        m_mixOpened = true;
+        Mix_AllocateChannels(kChannels);
+    };
+    if (m_mixOpened) {
+        // We fell back to the dummy driver earlier; now and then retry the
+        // real device so a transient failure (busy card at startup) does not
+        // leave the session silent forever.
+        if (m_usingDummy) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now - m_lastAudioRetry >= std::chrono::seconds(5)) {
+                m_lastAudioRetry = now;
+                Mix_CloseAudio();
+                m_mixOpened = false;
+                if (openAudioDevice(false)) {
+                    m_usingDummy = false;
+                    startUsing();
+                    return true;
+                }
+                if (openAudioDevice(true)) {
+                    startUsing();
+                    return true;
+                }
+            }
         }
-        m_sdlOpened = true;
+        return true;
     }
-    if (Mix_OpenAudio(kSampleRate, AUDIO_S16SYS, 2, 512) < 0) {
-        // No device (headless CI, --status, a container): fall back to the
-        // dummy driver so the machine still runs and tests stay meaningful.
-        qputenv("SDL_AUDIODRIVER", "dummy");
-        if (Mix_OpenAudio(kSampleRate, AUDIO_S16SYS, 2, 512) < 0) {
-            setStatus(QStringLiteral("audio open failed: %1").arg(Mix_GetError()));
-            return false;
-        }
+    if (openAudioDevice(false)) {
+        m_usingDummy = false;
+        startUsing();
+        return true;
     }
-    m_mixOpened = true;
-    Mix_AllocateChannels(kChannels);
-    return true;
+    // No device (headless CI, --status, a container): fall back to the dummy
+    // driver so the machine still runs and tests stay meaningful.
+    if (openAudioDevice(true)) {
+        m_usingDummy = true;
+        m_lastAudioRetry = std::chrono::steady_clock::now();
+        startUsing();
+        return true;
+    }
+    setStatus(QStringLiteral("audio open failed: %1").arg(Mix_GetError()));
+    return false;
 }
 
 void DrumModel::freeAllChunks()
 {
+    // SDL_mixer forbids freeing a chunk that a channel is still playing
+    // (reloadSamples() can run mid-transport), so silence the mixer first.
+    if (m_mixOpened) Mix_HaltChannel(-1);
     for (auto &lane : m_lanes) {
         for (auto &sample : lane) {
             if (sample.chunk) {
@@ -516,9 +567,7 @@ bool DrumModel::loadSamples(const QStringList &preserveNames)
         ++m_realSampleCount;
     }
 
-    if (m_realSampleCount == 0)
-        setStatus(QStringLiteral("No samples in %1 — synthetic kit active").arg(m_samplesDir));
-
+    m_synthLaneCount = 0;
     for (int lane = 0; lane < kLanes; ++lane) {
         if (m_lanes[lane].empty()) {
             Sample synth;
@@ -527,6 +576,7 @@ bool DrumModel::loadSamples(const QStringList &preserveNames)
             synth.relPath = QStringLiteral("<synth: %1>").arg(names[lane]);
             m_lanes[lane].push_back(std::move(synth));
             m_usingSynth = true;
+            ++m_synthLaneCount;
         }
         int choice = defaults[lane] >= 0 ? defaults[lane] : 0;
         if (lane < preserveNames.size() && !preserveNames[lane].isEmpty()) {
@@ -544,7 +594,13 @@ bool DrumModel::loadSamples(const QStringList &preserveNames)
     refreshSampleIndices();
     refreshOutput();
     emit samplesChanged();
-    if (m_realSampleCount > 0)
+    if (m_realSampleCount == 0)
+        setStatus(QStringLiteral("No samples in %1 — synthetic kit active").arg(m_samplesDir));
+    else if (m_synthLaneCount > 0)
+        setStatus(QStringLiteral("Loaded %1 samples (+ synthetic kit for %2 empty lanes)")
+                      .arg(m_realSampleCount)
+                      .arg(m_synthLaneCount));
+    else
         setStatus(QStringLiteral("Loaded %1 samples").arg(m_realSampleCount));
     return true;
 }
@@ -559,9 +615,6 @@ void DrumModel::reloadSamples()
                             : QString());
     }
     loadSamples(preserve);
-    setStatus(m_usingSynth
-                  ? QStringLiteral("No samples in %1 — synthetic kit active").arg(m_samplesDir)
-                  : QStringLiteral("Loaded %1 samples").arg(m_realSampleCount));
 }
 
 void DrumModel::rebuildOptions()
@@ -725,6 +778,9 @@ void DrumModel::playStep()
 
 void DrumModel::playSaw()
 {
+    // Generated keys can be the very first action, so make sure the mixer is
+    // open before asking it to play anything (and before QuickLoad_RAW).
+    if (!ensureAudio()) return;
     const double freq =
         bassFrequencies.at(std::uniform_int_distribution<size_t>(0, bassFrequencies.size() - 1)(m_rng)) * 4.0;
     const int ms = 180;
@@ -737,13 +793,14 @@ void DrumModel::playSaw()
     Generated *raw = generated.get();
     m_generated.push_back(std::move(generated));
     playChunk(raw->chunk, 110);
-    QTimer::singleShot(ms + 150, this, [this, raw]() {
+    QTimer::singleShot(ms + 250, this, [this, raw]() {
         std::erase_if(m_generated, [raw](const std::unique_ptr<Generated> &g) { return g.get() == raw; });
     });
 }
 
 void DrumModel::playKick()
 {
+    if (!ensureAudio()) return;
     StereoBuffer buf = kickBuffer(kSampleRate);
     auto generated = std::make_unique<Generated>();
     generated->data = std::move(buf.data);
@@ -753,7 +810,7 @@ void DrumModel::playKick()
     Generated *raw = generated.get();
     m_generated.push_back(std::move(generated));
     playChunk(raw->chunk, 120);
-    QTimer::singleShot(450, this, [this, raw]() {
+    QTimer::singleShot(700, this, [this, raw]() {
         std::erase_if(m_generated, [raw](const std::unique_ptr<Generated> &g) { return g.get() == raw; });
     });
     setHits(1 << 0, m_currentStep);
@@ -1284,9 +1341,8 @@ void DrumModel::randomizeSamples() { pickRandomSamples(); }
 
 void DrumModel::fixSamples()
 {
+    // Stop swapping samples but keep the skip/silence amounts the user set.
     setSamplesAmount(0.0);
-    setSkipAmount(kDefaultSkipAmount);
-    setSilenceAmount(kDefaultSilenceAmount);
     setPlaying(true);
     setStatus(QStringLiteral("Samples fixed"));
 }

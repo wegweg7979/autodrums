@@ -26,7 +26,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(autodrums PRIVATE -Wall -Wextra)
 endif()
 install(TARGETS autodrums RUNTIME DESTINATION bin)
-install(FILES flatpak/autodrums.desktop DESTINATION share/applications)
+install(FILES flatpak/autodrums.desktop DESTINATION share/applications
+        RENAME io.github.wegweg7979.autodrums.desktop)
 install(FILES io.github.wegweg7979.autodrums.metainfo.xml DESTINATION share/metainfo)
 install(FILES flatpak/autodrums-icon.png
         DESTINATION share/icons/hicolor/256x256/apps

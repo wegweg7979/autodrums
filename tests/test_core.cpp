@@ -204,10 +204,26 @@ int main(int argc, char *argv[])
         model.undo();
         check(model.grid().value(2).toString().at(3) == QLatin1Char(' '), "stroke undone as one step");
 
-        // Playing every pad (incl. synth-free real samples) must not crash.
-        for (int pad = 0; pad <= 7; ++pad) model.playPad(pad);
+        // Generated keys can be the very first action: they must open the
+        // mixer themselves instead of silently failing.
         model.playSaw();
         model.playKick();
+
+        // Playing every pad (incl. synth-free real samples) must not crash.
+        for (int pad = 0; pad <= 7; ++pad) model.playPad(pad);
+
+        // fixSamples stops sample swapping but keeps the user's amounts.
+        model.setSkipAmount(0.2);
+        model.setSilenceAmount(0.1);
+        model.setSamplesAmount(0.5);
+        model.fixSamples();
+        check(near(model.skipAmount(), 0.2), "fixSamples keeps skip amount");
+        check(near(model.silenceAmount(), 0.1), "fixSamples keeps silence amount");
+        check(near(model.samplesAmount(), 0.0), "fixSamples stops sample swapping");
+        check(model.playing(), "fixSamples starts playback");
+        model.setPlaying(false);
+        model.setSkipAmount(0.6);
+        model.setSilenceAmount(0.005);
 
         // Presets store sample names and round-trip the selection.
         model.setSample(0, 2);
@@ -231,6 +247,16 @@ int main(int argc, char *argv[])
         model.beginStroke();
         model.setCellState(2, 0, 2); // accented hat on the downbeat: distinctive persisted state
         model.endStroke();
+
+        // Reloading the library while the transport is running must halt the
+        // playing channels before their chunks are freed.
+        model.setPlaying(true);
+        model.playPad(0);
+        model.reloadSamples();
+        check(!model.usingSynthFallback(), "reload while playing finds the library");
+        checkEq(model.sampleCount(), 17, "reload while playing keeps every sample");
+        model.playPad(1);
+        model.setPlaying(false);
     }
 
     // Settings round-trip across instances (the JSON blob must preserve
@@ -256,6 +282,17 @@ int main(int argc, char *argv[])
         for (int pad = 0; pad <= 7; ++pad) model.playPad(pad);
         model.playSaw();
         model.playKick();
+    }
+
+    // --- partial library: some lanes synth, banner/status must say so ------
+    QTemporaryDir partialDir;
+    check(writeWav(partialDir.path() + "/kick-01.wav"), "write partial fixture");
+    qputenv("AUTODRUMS_SAMPLES", partialDir.path().toUtf8());
+    {
+        DrumModel model;
+        check(model.usingSynthFallback(), "partial library uses synth for empty lanes");
+        checkEq(model.sampleCount(), 1, "partial library counts the real sample");
+        check(model.status().contains(QStringLiteral("synthetic kit")), "partial library status mentions the synth fill");
     }
 
     // Reload picks a library up without restarting.
