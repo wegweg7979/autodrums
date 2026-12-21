@@ -88,6 +88,13 @@ Command line options:
   amounts, lane volumes and the chosen sample per lane — samples are stored
   by file path, so presets survive library reorganisations. Loading a preset
   is one undo step (for the grid).
+* **STYLE** loads a built-in pattern: three hip hop styles (Boom Bap,
+  Laid Back, Trap Bounce — halftime snare, 140 BPM) and three drum & bass
+  styles (Two-Step, Liquid, Rolling, all around 174 BPM), each setting its
+  pattern, tempo, swing and randomness amounts. Styles are grooves, not
+  kits: your sample and volume selection is left alone, they cannot be
+  deleted, and loading one is one undo step. The style name clears when
+  you edit the grid afterwards or load a user preset.
 * Per-lane volume sliders and a sample picker (relative paths, so
   identically-named files from different kits stay distinguishable).
 * Everything — pattern, tempo, amounts, volumes, samples — persists across
@@ -144,7 +151,9 @@ while the Qt frontend advances past it as a rest.
 undo/redo and drag strokes, tempo/swing/amount clamping, preset round-trips
 (including traversal-name refusal), settings persistence, the synth
 fallback, generated keys before any pad, `fixSamples` keeping the skip/
-silence amounts, and reloading the library mid-playback. It needs no audio
+silence amounts, built-in style loading (tempo/swing/amounts, grid anchors,
+undo, the style/preset name hand-off), and reloading the library
+mid-playback. It needs no audio
 device or sample library (dummy SDL driver, fixture WAVs in a temp dir).
 
 ## General info

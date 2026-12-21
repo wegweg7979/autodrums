@@ -68,6 +68,12 @@ class DrumModel : public QObject
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString preset READ preset WRITE setPreset NOTIFY presetChanged)
     Q_PROPERTY(QStringList presets READ presets NOTIFY presetsChanged)
+    // Built-in styles are not user presets: they live in code, cannot be
+    // saved over or deleted, and setting one never touches the sample or
+    // volume selection. `style` is the last style loaded ("" when the grid
+    // has since been edited or a user preset loaded).
+    Q_PROPERTY(QStringList styleNames READ styleNames CONSTANT)
+    Q_PROPERTY(QString style READ style WRITE setStyle NOTIFY styleChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY historyChanged)
     Q_PROPERTY(bool canRedo READ canRedo NOTIFY historyChanged)
     Q_PROPERTY(int laneCount READ laneCount CONSTANT)
@@ -109,6 +115,8 @@ public:
     QString status() const { return m_status; }
     QString preset() const { return m_preset; }
     QStringList presets() const { return m_presets; }
+    QStringList styleNames() const;
+    QString style() const { return m_style; }
     bool canUndo() const { return !m_undo.isEmpty(); }
     bool canRedo() const { return !m_redo.isEmpty(); }
     int sampleCount() const { return m_realSampleCount; }
@@ -129,6 +137,7 @@ public:
     void setVolumes(const QVariantList &volumes);
     void setSampleIndices(const QVariantList &indices);
     void setPreset(const QString &name);
+    void setStyle(const QString &name);
 
     Q_INVOKABLE void togglePlay();
     // Cycles a cell empty -> hit -> accented -> empty. Accented cells play
@@ -154,6 +163,10 @@ public:
     Q_INVOKABLE void savePreset(const QString &name);
     Q_INVOKABLE void loadPreset(const QString &name);
     Q_INVOKABLE void deletePreset(const QString &name);
+    // loadStyle applies a built-in style's pattern, tempo, swing and
+    // randomness amounts as one undo step. Names match case-insensitively;
+    // an unknown name only sets the status line.
+    Q_INVOKABLE void loadStyle(const QString &name);
     Q_INVOKABLE void outputIndices();
     Q_INVOKABLE void setVolume(int lane, double volume);
     Q_INVOKABLE void setSample(int lane, int index);
@@ -176,6 +189,7 @@ signals:
     void statusChanged();
     void presetChanged();
     void presetsChanged();
+    void styleChanged();
     void historyChanged();
     void samplesChanged();
 
@@ -267,6 +281,7 @@ private:
     QString m_status = "ready";
     QString m_preset;
     QStringList m_presets;
+    QString m_style;
 
     QTimer m_beatTimer;
     std::chrono::steady_clock::time_point m_deadline{};

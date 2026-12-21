@@ -253,6 +253,74 @@ int defaultLaneForBasename(const QString &baseLower)
     return -1;
 }
 
+// Built-in styles: one bar (16 steps) of pattern per lane, plus the tempo
+// (musical bpm), swing and randomness amounts that make the pattern land.
+// Deliberately no samples/volumes here — a style is a groove, not a kit, so
+// loading one never disturbs the user's sample or volume selection. Amounts
+// are set low (not zero) so the machine's random character stays, without
+// shifting the backbeat the style is recognised by. Patterns are anchored
+// the usual way: snare on beats 2 & 4, except the halftime trap pattern.
+struct BuiltinStyle {
+    const char *name;
+    double musicalBpm;
+    double swing;
+    double skipAmount;
+    double silenceAmount;
+    double samplesAmount;
+    const char *patterns[kLanes]; // kick, snare, hat, crash, tom, ride, ophat
+};
+
+const BuiltinStyle kBuiltinStyles[] = {
+    {"Hip Hop - Boom Bap", 90.0, 0.18, 0.10, 0.005, 0.01,
+     {"k      k  k     ",
+      "    S       S   ",
+      "H hhH h H hhH   ",
+      "                ",
+      "                ",
+      "                ",
+      "              o "}},
+    {"Hip Hop - Laid Back", 82.0, 0.28, 0.10, 0.005, 0.01,
+     {"k          k    ",
+      "    S       S   ",
+      "H hhh h H hhh   ",
+      "                ",
+      "              tt",
+      "                ",
+      "                "}},
+    {"Hip Hop - Trap Bounce", 140.0, 0.05, 0.05, 0.005, 0.01,
+     {"k  k      k     ",
+      "        S       ",
+      "HhhhHhhhHhhhHh h",
+      "                ",
+      "                ",
+      "                ",
+      "              o "}},
+    {"DnB - Two-Step", 174.0, 0.0, 0.05, 0.005, 0.01,
+     {"k         k     ",
+      "    S       S   ",
+      "h H h H h H h   ",
+      "                ",
+      "                ",
+      "                ",
+      "              o "}},
+    {"DnB - Liquid", 172.0, 0.04, 0.05, 0.005, 0.01,
+     {"k         k     ",
+      "    S       S   ",
+      "H   H   H   H   ",
+      "                ",
+      "                ",
+      "  r   r   r   r ",
+      "                "}},
+    {"DnB - Rolling", 178.0, 0.0, 0.05, 0.005, 0.01,
+     {"k       k k     ",
+      "    S  s    S  s",
+      "HhhhHhhhHhhhHh h",
+      "                ",
+      "                ",
+      "                ",
+      "              o "}},
+};
+
 } // namespace
 
 namespace autodrums {
@@ -909,6 +977,13 @@ void DrumModel::commitGrid()
 {
     m_gridVar = gridToVariant();
     emit gridChanged();
+    // A hand-edited/generated grid is no longer the style last loaded;
+    // loadStyle()/loadPreset() go through fromJson(), not here, so this
+    // does not clear the name they are about to set.
+    if (!m_style.isEmpty()) {
+        m_style.clear();
+        emit styleChanged();
+    }
     emit historyChanged();
 }
 
@@ -1031,6 +1106,11 @@ void DrumModel::loadPreset(const QString &name)
     m_preset = name.trimmed();
     setStatus(QStringLiteral("Loaded preset %1").arg(m_preset));
     emit presetChanged();
+    // A user preset and a built-in style cannot both own the grid.
+    if (!m_style.isEmpty()) {
+        m_style.clear();
+        emit styleChanged();
+    }
 }
 
 void DrumModel::deletePreset(const QString &name)
@@ -1051,6 +1131,58 @@ void DrumModel::deletePreset(const QString &name)
     setStatus(QStringLiteral("Deleted preset %1").arg(name.trimmed()));
     m_presets = listPresets();
     emit presetsChanged();
+}
+
+QStringList DrumModel::styleNames() const
+{
+    QStringList names;
+    for (const auto &style : kBuiltinStyles) names.append(QString::fromLatin1(style.name));
+    return names;
+}
+
+void DrumModel::loadStyle(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    const BuiltinStyle *match = nullptr;
+    for (const auto &style : kBuiltinStyles) {
+        if (trimmed.compare(QString::fromLatin1(style.name), Qt::CaseInsensitive) == 0) {
+            match = &style;
+            break;
+        }
+    }
+    if (!match) {
+        setStatus(QStringLiteral("Unknown style: %1").arg(trimmed));
+        return;
+    }
+    QStringList patterns;
+    for (int lane = 0; lane < kLanes; ++lane)
+        patterns.append(QString::fromLatin1(match->patterns[lane]));
+    if (!validPatterns(patterns)) {
+        setStatus(QStringLiteral("Invalid style: %1").arg(QString::fromLatin1(match->name)));
+        return;
+    }
+    // Reuse the preset/settings path so clamping and lane sanitising apply
+    // exactly as they do to a loaded preset; the object carries no
+    // samples/volumes keys, so those selections are left alone.
+    pushUndo();
+    QJsonObject obj;
+    obj.insert(QStringLiteral("grid"), QJsonArray::fromStringList(patterns));
+    obj.insert(QStringLiteral("bpm"), match->musicalBpm * 4.0); // steps/min
+    obj.insert(QStringLiteral("swing"), match->swing);
+    obj.insert(QStringLiteral("skipAmount"), match->skipAmount);
+    obj.insert(QStringLiteral("silenceAmount"), match->silenceAmount);
+    obj.insert(QStringLiteral("samplesAmount"), match->samplesAmount);
+    fromJson(obj);
+    if (!m_preset.isEmpty()) {
+        m_preset.clear();
+        emit presetChanged();
+    }
+    const QString canonical = QString::fromLatin1(match->name);
+    if (m_style != canonical) {
+        m_style = canonical;
+        emit styleChanged();
+    }
+    setStatus(QStringLiteral("Loaded style %1").arg(m_style));
 }
 
 void DrumModel::outputIndices()
@@ -1318,6 +1450,21 @@ void DrumModel::setPreset(const QString &name)
         return;
     }
     if (trimmed != m_preset) loadPreset(trimmed);
+}
+
+void DrumModel::setStyle(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty()) {
+        if (!m_style.isEmpty()) {
+            m_style.clear();
+            emit styleChanged();
+        }
+        return;
+    }
+    // Like setPreset(): reassigning the current style is a no-op here;
+    // loadStyle() is the explicit reload.
+    if (trimmed.compare(m_style, Qt::CaseInsensitive) != 0) loadStyle(trimmed);
 }
 
 void DrumModel::togglePlay() { setPlaying(!m_playing); }

@@ -544,6 +544,37 @@ Window {
             }
         }
 
+        // Built-in styles (hip hop / drum & bass): pattern, tempo, swing
+        // and randomness amounts. Samples and lane volumes are untouched,
+        // and a style can be undone like any other grid edit.
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "STYLE"
+                color: theme.muted
+                font.family: theme.fontFamily
+                font.pointSize: 9
+            }
+            ComboBox {
+                id: styleCombo
+                model: drum.styleNames
+                focusPolicy: Qt.NoFocus
+                currentIndex: drum.styleNames.indexOf(drum.style)
+                onActivated: drum.loadStyle(textAt(currentIndex))
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                font.pointSize: 9
+            }
+            Text {
+                text: "built-in: pattern, tempo, swing & randomness"
+                color: theme.muted
+                font.family: theme.fontFamily
+                font.pointSize: 8
+                elide: Text.ElideRight
+            }
+        }
+
         // Presets
         RowLayout {
             Layout.fillWidth: true

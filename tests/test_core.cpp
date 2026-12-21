@@ -240,6 +240,85 @@ int main(int argc, char *argv[])
         model.savePreset("../evil");
         check(model.status() == QStringLiteral("Invalid preset name"), "traversal preset refused");
         check(!model.listPresets().contains("evil"), "no traversal preset written");
+
+        // Built-in styles: pattern+tempo+swing+amounts, samples untouched.
+        checkEq(model.styleNames().size(), 6, "six built-in styles");
+        check(model.styleNames().contains(QStringLiteral("Hip Hop - Boom Bap")), "hip hop styles listed");
+        check(model.styleNames().contains(QStringLiteral("DnB - Two-Step")), "dnb styles listed");
+        const QString kickBeforeStyles = currentSampleRelPath(model, 0);
+        const QString kickGridBefore = model.grid().value(0).toString();
+        model.loadStyle(QStringLiteral("Nope - Nope"));
+        check(model.status() == QStringLiteral("Unknown style: Nope - Nope"), "unknown style refused in status");
+        check(model.grid().value(0).toString() == kickGridBefore, "unknown style leaves grid alone");
+
+        // Dirty every field a style owns, then load Boom Bap over it.
+        model.savePreset(QStringLiteral("style-source"));
+        model.setMusicalBpm(120.0);
+        model.setSwing(0.0);
+        model.setSkipAmount(0.77);
+        model.setSilenceAmount(0.2);
+        model.setSamplesAmount(0.5);
+        model.loadStyle(QStringLiteral("Hip Hop - Boom Bap"));
+        check(near(model.musicalBpm(), 90.0), "boom bap tempo");
+        check(near(model.swing(), 0.18), "boom bap swing");
+        check(near(model.skipAmount(), 0.10), "boom bap skip amount");
+        check(near(model.silenceAmount(), 0.005), "boom bap silence amount");
+        check(near(model.samplesAmount(), 0.01), "boom bap samples amount");
+        check(model.style() == QStringLiteral("Hip Hop - Boom Bap"), "style name set");
+        check(model.preset().isEmpty(), "loading a style clears the preset name");
+        check(currentSampleRelPath(model, 0) == kickBeforeStyles, "style leaves sample selection alone");
+        check(model.grid().value(0).toString() == QStringLiteral("k      k  k     "), "boom bap kick");
+        check(model.grid().value(1).toString().at(4) == QLatin1Char('S'), "boom bap snare on 2");
+        check(model.grid().value(1).toString().at(12) == QLatin1Char('S'), "boom bap snare on 4");
+        check(model.grid().value(2).toString().at(0) == QLatin1Char('H'), "boom bap accented hat");
+        check(model.grid().value(6).toString().at(14) == QLatin1Char('o'), "boom bap open hat");
+        // Editing the grid gives up the style name, and is one undo step.
+        model.toggleCell(0, 1);
+        check(model.style().isEmpty(), "editing clears the style name");
+        model.undo();
+        check(model.grid().value(0).toString().at(1) == QLatin1Char(' '), "style edit undone");
+
+        // DnB two-step: same backbeat, much hotter tempo, no swing.
+        model.loadStyle(QStringLiteral("DnB - Two-Step"));
+        check(near(model.musicalBpm(), 174.0), "two-step tempo");
+        check(near(model.swing(), 0.0), "two-step swing");
+        check(model.grid().value(0).toString().at(10) == QLatin1Char('k'), "two-step syncopated kick");
+        check(model.grid().value(1).toString().at(4) == QLatin1Char('S'), "two-step snare on 2");
+        check(model.grid().value(2).toString().at(2) == QLatin1Char('H'), "two-step accented offbeat hat");
+
+        // Trap is the halftime exception: snare only on beat 3, and style
+        // names match case-insensitively with the canonical name stored.
+        model.loadStyle(QStringLiteral("hip hop - trap bounce"));
+        check(model.style() == QStringLiteral("Hip Hop - Trap Bounce"), "style name canonicalised");
+        check(near(model.musicalBpm(), 140.0), "trap tempo");
+        check(model.grid().value(1).toString().at(8) == QLatin1Char('S'), "trap snare on 3 only");
+        check(model.grid().value(1).toString().at(4) == QLatin1Char(' '), "trap has no backbeat snare");
+
+        // Every style loads a complete, playable 7x16 grid.
+        for (const auto &name : model.styleNames()) {
+            model.loadStyle(name);
+            check(model.style() == name, "every style loads by name");
+            for (int lane = 0; lane < 7; ++lane)
+                checkEq(model.grid().value(lane).toString().size(), 16, "style grid is 7x16");
+            check(model.grid().value(0).toString().contains(QLatin1Char('k')), "every style has kick");
+            check(model.grid().value(1).toString().contains(QLatin1Char('s'))
+                      || model.grid().value(1).toString().contains(QLatin1Char('S')),
+                  "every style has snare");
+            check(model.musicalBpm() >= 80.0 && model.musicalBpm() <= 180.0, "style tempo in range");
+            check(model.swing() >= 0.0 && model.swing() <= 0.5, "style swing in range");
+        }
+        check(currentSampleRelPath(model, 0) == kickBeforeStyles, "styles never touch samples");
+
+        // ...and loading a user preset gives up the style name in return.
+        model.savePreset(QStringLiteral("style-then-preset"));
+        model.loadStyle(QStringLiteral("DnB - Liquid"));
+        check(model.style() == QStringLiteral("DnB - Liquid"), "liquid style loads");
+        model.loadPreset(QStringLiteral("style-then-preset"));
+        check(model.style().isEmpty(), "loading a preset clears the style name");
+        check(model.preset() == QStringLiteral("style-then-preset"), "preset name set");
+        model.deletePreset(QStringLiteral("style-then-preset"));
+        model.deletePreset(QStringLiteral("style-source"));
+
         // A known-good swing survives to the settings round-trip below.
         model.setSwing(0.3);
         model.setMusicalBpm(132.0);
