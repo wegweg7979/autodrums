@@ -153,6 +153,102 @@ const BuiltinStyle kBuiltinStyles[] = {
       "                ",
       "                ",
       "              o "}},
+    {"House - Four on the Floor", 124.0, 0.0, 0.04, 0.005, 0.01,
+     {"k   k   k   k   ",
+      "    S       S   ",
+      "                ",
+      "c               ",
+      "                ",
+      "                ",
+      "  o   o   o   o "}},
+    {"House - Deep", 122.0, 0.12, 0.06, 0.005, 0.01,
+     {"k   k   k   k k ",
+      "    S       S  s",
+      " h h h h h h h h",
+      "                ",
+      "                ",
+      "              r ",
+      "  o             "}},
+    {"Techno - Peak Time", 132.0, 0.0, 0.03, 0.005, 0.01,
+     {"k   k   k   k   ",
+      "    S       S   ",
+      "HhHhHhHhHhHhHhHh",
+      "c               ",
+      "                ",
+      "                ",
+      "  o   o   o   o "}},
+    {"Techno - Minimal Dub", 126.0, 0.04, 0.15, 0.02, 0.02,
+     {"k     k   k     ",
+      "    s       S   ",
+      "  h   h   h   h ",
+      "                ",
+      "                ",
+      "                ",
+      "        o       "}},
+    {"Electro - Breakbeat", 128.0, 0.05, 0.05, 0.005, 0.01,
+     {"k  k    k  k    ",
+      "    S       S   ",
+      "HhHhHhHhHhHhHhHh",
+      "c               ",
+      "              tt",
+      "                ",
+      "      o       o "}},
+    {"Breakbeat - Big Beat", 136.0, 0.08, 0.05, 0.01, 0.01,
+     {"k  k  k   k  k  ",
+      "    S  s    S  s",
+      "h h h h h h h h ",
+      "c               ",
+      "             t  ",
+      "                ",
+      "           o    "}},
+    {"Jungle - Amen Roll", 170.0, 0.0, 0.06, 0.005, 0.01,
+     {"k  k    k k     ",
+      "  s S  s   s S  ",
+      "HhHhHhHhHhHhHhHh",
+      "                ",
+      "              tt",
+      "                ",
+      "            o   "}},
+    {"Dubstep - Half-Time", 140.0, 0.02, 0.05, 0.005, 0.01,
+     {"k     k   k     ",
+      "        S       ",
+      "h h h h h h h h ",
+      "                ",
+      "                ",
+      "                ",
+      "            o   "}},
+    {"Funk - Ghost Notes", 104.0, 0.16, 0.08, 0.01, 0.01,
+     {"k    k  k   k  k",
+      "    S  s    S Ss",
+      "H h h H h h H h ",
+      "c               ",
+      "                ",
+      "                ",
+      "          o     "}},
+    {"Soul - Motown", 112.0, 0.08, 0.05, 0.005, 0.01,
+     {"k   k  k    k  k",
+      "    S       S   ",
+      "h h h h h h h h ",
+      "c               ",
+      "                ",
+      "                ",
+      "                "}},
+    {"Afrobeat", 108.0, 0.10, 0.06, 0.005, 0.01,
+     {"k     k   k     ",
+      "  S s   S s   S ",
+      "h h h h h h h h ",
+      "                ",
+      "        t     t ",
+      "                ",
+      "      o         "}},
+    {"Reggae - One Drop", 80.0, 0.10, 0.05, 0.01, 0.01,
+     {"        k       ",
+      "    s   S   s   ",
+      "  h   h   h   h ",
+      "                ",
+      "                ",
+      "                ",
+      "                "}},
 };
 
 } // namespace
@@ -660,14 +756,52 @@ void DrumModel::redo()
     emit historyChanged();
 }
 
+QStringList bundledPresetDirs()
+{
+    // Where installed-from-source / installed presets live when the window is
+    // run from a checkout (the repo presets/ dir) or from build/ next to it.
+    // Installed copies live in ~/.config/autodrums/presets and are scanned
+    // first by listPresets()/findPresetFile().
+    QStringList dirs;
+    dirs << QStringLiteral("presets");
+    const QString appDir = QCoreApplication::applicationDirPath();
+    if (!appDir.isEmpty()) dirs << appDir + QStringLiteral("/../presets");
+    return dirs;
+}
+
+QString presetNameValid(const QString &name)
+{
+    const QString trimmed = name.trimmed();
+    if (trimmed.isEmpty() || trimmed == QStringLiteral(".") ||
+        trimmed == QStringLiteral("..") || trimmed.contains('/') ||
+        trimmed.contains('\\'))
+        return {};
+    return trimmed;
+}
+
+QString findPresetFile(const QString &configPath, const QString &name)
+{
+    const QString cfg = configPath + QStringLiteral("/presets/") + name +
+                        QStringLiteral(".json");
+    if (QFile::exists(cfg)) return cfg;
+    for (const QString &dir : bundledPresetDirs()) {
+        const QString cand = dir + '/' + name + QStringLiteral(".json");
+        if (QFile::exists(cand)) return cand;
+    }
+    return {};
+}
+
 QStringList DrumModel::listPresets()
 {
     QStringList names;
-    const QDir dir(m_configPath + "/presets");
-    if (dir.exists()) {
+    auto scan = [&names](const QString &path) {
+        const QDir dir(path);
+        if (!dir.exists()) return;
         for (const auto &entry : dir.entryList({QStringLiteral("*.json")}, QDir::Files))
             names.append(QFileInfo(entry).completeBaseName());
-    }
+    };
+    scan(m_configPath + "/presets");
+    for (const QString &dir : bundledPresetDirs()) scan(dir);
     names.removeDuplicates();
     names.sort();
     return names;
@@ -675,10 +809,10 @@ QStringList DrumModel::listPresets()
 
 QString DrumModel::presetPath(const QString &name) const
 {
-    const QString trimmed = name.trimmed();
-    if (trimmed.isEmpty() || trimmed == "." || trimmed == ".." ||
-        trimmed.contains('/') || trimmed.contains('\\'))
-        return {};
+    // Where savePreset() writes: always the user's config dir (a saved preset
+    // shadows a bundled one of the same name).
+    const QString trimmed = presetNameValid(name);
+    if (trimmed.isEmpty()) return {};
     return m_configPath + "/presets/" + trimmed + ".json";
 }
 
@@ -709,9 +843,14 @@ void DrumModel::savePreset(const QString &name)
 
 void DrumModel::loadPreset(const QString &name)
 {
-    const QString path = presetPath(name);
-    if (path.isEmpty()) {
+    const QString trimmed = presetNameValid(name);
+    if (trimmed.isEmpty()) {
         setStatus(QStringLiteral("Invalid preset name"));
+        return;
+    }
+    const QString path = findPresetFile(m_configPath, trimmed);
+    if (path.isEmpty()) {
+        setStatus(QStringLiteral("Preset not found: %1").arg(trimmed));
         return;
     }
     QFile file(path);
@@ -740,20 +879,31 @@ void DrumModel::loadPreset(const QString &name)
 
 void DrumModel::deletePreset(const QString &name)
 {
-    const QString path = presetPath(name);
-    if (path.isEmpty()) {
+    const QString trimmed = presetNameValid(name);
+    if (trimmed.isEmpty()) {
         setStatus(QStringLiteral("Invalid preset name"));
         return;
     }
-    if (!QFile::remove(path)) {
-        setStatus(QStringLiteral("Preset not found: %1").arg(name.trimmed()));
+    const QString path = presetPath(trimmed);
+    if (!QFile::exists(path)) {
+        // A bundled preset (repo presets/ or the copy install put in the
+        // config dir is a plain file and is deleted above); a repo-bundled
+        // one cannot be deleted from the window.
+        if (!findPresetFile(m_configPath, trimmed).isEmpty())
+            setStatus(QStringLiteral("Built-in preset %1 cannot be deleted").arg(trimmed));
+        else
+            setStatus(QStringLiteral("Preset not found: %1").arg(trimmed));
         return;
     }
-    if (m_preset == name.trimmed()) {
+    if (!QFile::remove(path)) {
+        setStatus(QStringLiteral("Preset not found: %1").arg(trimmed));
+        return;
+    }
+    if (m_preset == trimmed) {
         m_preset.clear();
         emit presetChanged();
     }
-    setStatus(QStringLiteral("Deleted preset %1").arg(name.trimmed()));
+    setStatus(QStringLiteral("Deleted preset %1").arg(trimmed));
     m_presets = listPresets();
     emit presetsChanged();
 }

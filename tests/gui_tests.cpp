@@ -370,10 +370,43 @@ void GuiTests::modelWorkflow()
         QCOMPARE(model.status(), QStringLiteral("Invalid preset name"));
         QVERIFY(!model.listPresets().contains("evil"));
 
+        // Bundled preset patterns (presets/*.json next to build/ or in the
+        // repo) are listed and loadable, cannot be deleted, and a user preset
+        // saved under the same name shadows them until deleted.
+        QVERIFY(model.presets().contains(QStringLiteral("dub_echo")));
+        QVERIFY(model.presets().contains(QStringLiteral("boombap_dusty")));
+        const QStringList bundled = model.presets();
+        for (const QString &name : bundled) {
+            model.loadPreset(name);
+            QCOMPARE(model.preset(), name);
+            for (int lane = 0; lane < 7; ++lane)
+                QCOMPARE(model.grid().value(lane).toString().size(), 16);
+            QVERIFY(model.grid().value(0).toString().contains(QLatin1Char('k')));
+            QVERIFY(model.grid().value(1).toString().contains(QLatin1Char('s'))
+                    || model.grid().value(1).toString().contains(QLatin1Char('S')));
+            QVERIFY(model.musicalBpm() >= 20.0 && model.musicalBpm() <= 250.0);
+            QVERIFY(model.style().isEmpty());
+        }
+        model.loadPreset(QStringLiteral("dub_echo"));
+        QCOMPARE(model.musicalBpm(), 80.0);
+        QCOMPARE(model.grid().value(0).toString().at(8), QLatin1Char('k'));
+        model.deletePreset(QStringLiteral("dub_echo"));
+        QVERIFY2(model.status().contains(QStringLiteral("Built-in preset")),
+                 qPrintable(model.status()));
+        QVERIFY(model.presets().contains(QStringLiteral("dub_echo")));
+        model.savePreset(QStringLiteral("dub_echo")); // shadows the bundled copy
+        QCOMPARE(model.preset(), QStringLiteral("dub_echo"));
+        model.deletePreset(QStringLiteral("dub_echo"));
+        QCOMPARE(model.status(), QStringLiteral("Deleted preset dub_echo"));
+        QVERIFY(model.presets().contains(QStringLiteral("dub_echo")));
+
         // Built-in styles: pattern+tempo+swing+amounts, samples untouched.
-        QCOMPARE(model.styleNames().size(), 6);
+        QCOMPARE(model.styleNames().size(), 18);
         QVERIFY(model.styleNames().contains(QStringLiteral("Hip Hop - Boom Bap")));
         QVERIFY(model.styleNames().contains(QStringLiteral("DnB - Two-Step")));
+        QVERIFY(model.styleNames().contains(QStringLiteral("House - Four on the Floor")));
+        QVERIFY(model.styleNames().contains(QStringLiteral("Jungle - Amen Roll")));
+        QVERIFY(model.styleNames().contains(QStringLiteral("Reggae - One Drop")));
         const QString kickBeforeStyles = currentSampleRelPath(model, 0);
         const QString kickGridBefore = model.grid().value(0).toString();
         model.loadStyle(QStringLiteral("Nope - Nope"));

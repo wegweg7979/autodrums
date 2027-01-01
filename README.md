@@ -34,7 +34,7 @@ sounding instrument immediately, no restart.
 
 ```bash
 make                         # CLI + plugin + tools
-make install                 # autodrums, autodrums.so, autodrums-ctl -> ~/.local
+make install                 # autodrums, autodrums.so, autodrums-ctl -> ~/.local; presets -> ~/.config/autodrums/presets
 make install-gui             # Qt window: build/autodrums-gui + desktop + icon
 autodrums-ctl on             # writes 90-autodrums-sink.conf, restarts PipeWire
 autodrums-ctl bypass         # true bypass, no restart (use = back in)
@@ -241,11 +241,25 @@ sample pickers; the suite footer (below); and the hint line.
 - **Presets** (`<config>/autodrums/presets/*.json`) store the grid,
   tempo, swing, randomness amounts, volumes and sample *names* (relative
   paths, so they survive library growth); names with path separators are
-  refused. **Built-in styles** — three hip-hop (Boom Bap, Laid Back,
-  Trap Bounce) and three drum & bass (Two-Step, Liquid, Rolling) — load
-  a pattern, tempo, swing and amounts as one undoable groove, leaving
-  your kit and volumes alone; editing the grid afterwards gives up the
-  style name.
+  refused. Twelve bundled pattern presets ship in `presets/` and install
+  into `<config>/autodrums/presets` (`make install`); the window also lists
+  a checkout's `presets/` dir, so the PRESET picker is populated on first
+  run: `boombap_dusty`, `lofi_swing`, `trap_hats`, `drill_140`,
+  `house_classic`, `techno_drive`, `jungle_amen`, `funk_breaks`,
+  `afro_groove`, `dub_echo`, `electro_pop`, `half_time_rock`. Their
+  `samples` fields are empty, so loading one keeps your chosen kit;
+  saving a preset under a bundled name shadows it in the config dir, and
+  deleting removes that copy (a repo-bundled preset itself cannot be
+  deleted: `Built-in preset <name> cannot be deleted`).
+- **Built-in styles** — 18 one-bar grooves, each setting pattern, tempo
+  (musical BPM), swing and randomness amounts as one undoable edit while
+  leaving your samples and lane volumes alone: hip hop (Boom Bap, Laid
+  Back, Trap Bounce), drum & bass (Two-Step, Liquid, Rolling), house
+  (Four on the Floor, Deep), techno (Peak Time, Minimal Dub), electro /
+  breakbeat (Electro - Breakbeat, Breakbeat - Big Beat), jungle (Amen
+  Roll), dubstep (Half-Time), funk (Ghost Notes), soul (Motown), Afrobeat
+  and reggae (One Drop). Editing the grid afterwards gives up the style
+  name.
 - **State**: on exit the window saves everything (grid included,
   space-padded) as one JSON blob in `<config>/autodrums/settings.ini`
   (`state` key; legacy per-field INI keys migrate once), and reloads it
@@ -331,7 +345,7 @@ tools/host_check.c            LADSPA wrapper checks (bit-identical to CLI render
 tools/shared_lifecycle_check.c shared-file lifecycle checks
 tools/cli_push_check.c        --push-* end-to-end checks
 docs/screenshot.png           rendered autodrums-gui window (bin/gui-test --demo --shot)
-presets/                      (reserved for pattern files; the window owns patterns/styles)
+presets/                      bundled pattern presets (*.json, installed to ~/.config/autodrums/presets)
 flatpak/                      legacy 1.x standalone packaging (see below)
 ```
 

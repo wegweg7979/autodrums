@@ -8,6 +8,7 @@ LADSPADIR ?= $(PREFIX)/lib/ladspa
 DATADIR   ?= $(PREFIX)/share
 APPDIR    ?= $(DATADIR)/applications
 ICONDIR   ?= $(DATADIR)/icons/hicolor/scalable/apps
+CONFDIR   ?= $(HOME)/.config/autodrums/presets
 
 SRC  = src/autodrums_dsp.c src/autodrums_shared.c src/autodrums_wav.c \
        glue/glue_spectrum.c glue/glue_shared.c glue/glue_ladspa.c
@@ -45,6 +46,8 @@ install: all
 	install -Dm755 autodrums $(BINDIR)/autodrums
 	install -Dm755 autodrums.so $(LADSPADIR)/autodrums.so
 	install -Dm755 bin/autodrums-ctl $(BINDIR)/autodrums-ctl
+	mkdir -p $(CONFDIR)
+	install -m 644 presets/*.json $(CONFDIR)/
 
 install-gui:
 	bin/gui-build

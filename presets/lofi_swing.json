@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "grid": [
+    "k     k   k  k  ",
+    "    S       S  s",
+    "h hhhh hhh h hhh",
+    "                ",
+    "                ",
+    "                ",
+    "              o "
+  ],
+  "bpm": 352,
+  "swing": 0.3,
+  "skipAmount": 0.14,
+  "silenceAmount": 0.02,
+  "samplesAmount": 0.02,
+  "volumes": [
+    1.0,
+    0.95,
+    0.7,
+    0.65,
+    0.6,
+    0.55,
+    0.5
+  ],
+  "samples": [
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ]
+}
