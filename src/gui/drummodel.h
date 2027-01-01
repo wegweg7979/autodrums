@@ -1,31 +1,33 @@
 #pragma once
 
-// DrumModel — the drum machine's state and audio engine, exposed to QML.
-// The beat generator, the 7x16 pattern grid, the sample pool, the random
-// beat behaviour, the transport and the settings all live here; QML only
-// renders and forwards input.
+// DrumModel — the drum machine's state, exposed to QML.
+// The 7x16 pattern grid, the sample pool, the random amounts, presets and
+// styles live here; QML only renders and forwards input. Audio is not made
+// here any more: every edit is written to the shared file the LADSPA plugin
+// reads (see commitParams), pad/generated-key presses go through its event
+// ring, and pollMeters reads back the step, hits and levels the plugin
+// publishes there.
 //
-// Sample files are classified by name (see laneForSamplePath) and loaded
-// lazily: scanning a large library only records paths, the audio data is
-// read the first time a sample actually plays. Lanes with no sample files
-// fall back to a built-in synthesized kit, so the machine always makes
-// sound even before the (optional, 267 MB) MusicRadar samples are fetched.
+// Sample files are classified by name (see laneForSamplePath) and only their
+// paths are recorded live: the plugin decodes the selected WAV itself. Lanes
+// with no sample files fall back to the plugin's built-in synthesized kit.
 
 #include <QObject>
+#include <QProcess>
 #include <QString>
 #include <QStringList>
-#include <QVector>
 #include <QTimer>
+#include <QVector>
 #include <QVariantList>
 #include <QJsonObject>
 
 #include <array>
 #include <chrono>
-#include <memory>
+#include <cstdint>
 #include <random>
 #include <vector>
 
-struct Mix_Chunk;
+#include "autodrums_shared.h"
 
 namespace autodrums {
 
@@ -64,6 +66,8 @@ class DrumModel : public QObject
     Q_PROPERTY(QVariantList volumes READ volumes WRITE setVolumes NOTIFY volumesChanged)
     Q_PROPERTY(QVariantList sampleIndices READ sampleIndices NOTIFY sampleIndicesChanged)
     Q_PROPERTY(QVariantList sampleOptions READ sampleOptions NOTIFY sampleOptionsChanged)
+    // `output` is the legacy sample summary ("k:kick.wav s:…"); the chain
+    // output device is `outputRaw` below, so the old name stays untouched.
     Q_PROPERTY(QString output READ output NOTIFY outputChanged)
     Q_PROPERTY(QString status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString preset READ preset WRITE setPreset NOTIFY presetChanged)
@@ -83,9 +87,29 @@ class DrumModel : public QObject
     Q_PROPERTY(int sampleCount READ sampleCount NOTIFY samplesChanged)
     Q_PROPERTY(bool usingSynthFallback READ usingSynthFallback NOTIFY samplesChanged)
     Q_PROPERTY(QString samplesDirPath READ samplesDirPath NOTIFY samplesChanged)
+    // What the plugin publishes back through the shared file.
+    Q_PROPERTY(bool pluginRunning READ pluginRunning NOTIFY metersChanged)
+    Q_PROPERTY(double levelIn READ levelIn NOTIFY metersChanged)
+    Q_PROPERTY(double levelOut READ levelOut NOTIFY metersChanged)
+    Q_PROPERTY(int voices READ voices NOTIFY metersChanged)
+    Q_PROPERTY(QString sharedPath READ sharedPath CONSTANT)
+    Q_PROPERTY(QString ctlPath READ ctlPath CONSTANT)
+    // Chain control (autodrums-ctl / hururack-ctl), like the other windows.
+    Q_PROPERTY(bool chainOn READ chainOn NOTIFY chainChanged)
+    Q_PROPERTY(bool chainBusy READ chainBusy NOTIFY chainChanged)
+    Q_PROPERTY(bool chainBypassed READ chainBypassed NOTIFY chainChanged)
+    Q_PROPERTY(bool racked READ racked NOTIFY chainChanged)
+    Q_PROPERTY(int rackSlot READ rackSlot NOTIFY chainChanged)
+    Q_PROPERTY(QStringList inputLabels READ inputLabels NOTIFY devicesChanged)
+    Q_PROPERTY(QStringList outputLabels READ outputLabels NOTIFY devicesChanged)
+    Q_PROPERTY(QString input READ input NOTIFY devicesChanged)
+    Q_PROPERTY(QString outputRaw READ outputRaw NOTIFY devicesChanged)
+    Q_PROPERTY(QString inputRaw READ inputRaw NOTIFY devicesChanged)
+    Q_PROPERTY(int inputIndex READ inputIndex NOTIFY devicesChanged)
+    Q_PROPERTY(int outputIndex READ outputIndex NOTIFY devicesChanged)
 
 public:
-    explicit DrumModel(QObject *parent = nullptr);
+    explicit DrumModel(const QString &ctlPath = {}, QObject *parent = nullptr);
     ~DrumModel() override;
 
     int laneCount() const { return 7; }
@@ -122,6 +146,40 @@ public:
     int sampleCount() const { return m_realSampleCount; }
     bool usingSynthFallback() const { return m_usingSynth; }
     QString samplesDirPath() const { return m_samplesDir; }
+    bool pluginRunning() const { return m_running; }
+    double levelIn() const { return m_levelIn; }
+    double levelOut() const { return m_levelOut; }
+    int voices() const { return m_voices; }
+    QString sharedPath() const { return m_sharedPath; }
+    QString ctlPath() const { return m_ctlPath; }
+    bool chainOn() const { return m_chainOn; }
+    bool chainBusy() const { return m_chainBusy; }
+    bool chainBypassed() const { return m_chainBypassed; }
+    bool racked() const { return m_racked; }
+    int rackSlot() const { return m_rackSlot; }
+    QStringList inputLabels() const { return m_inputLabels; }
+    QStringList outputLabels() const { return m_outputLabels; }
+    QString input() const
+    {
+        const int i = m_inputRaws.indexOf(m_inputRaw);
+        return i >= 0 ? m_inputLabels.value(i) : m_inputRaw;
+    }
+    QString inputRaw() const { return m_inputRaw; }
+    QString outputRaw() const { return m_outputRaw; }
+    // Indexes for the in/out ComboBoxes. Binding currentIndex on a *label* is
+    // both ambiguous (two devices can share a description) and dead after the
+    // first activation (ComboBox assigns the property, which kills the
+    // binding), so the picker binds on the index derived from the raw name.
+    int inputIndex() const
+    {
+        const int i = m_inputRaws.indexOf(m_inputRaw);
+        return i >= 0 ? i : 0;
+    }
+    int outputIndex() const
+    {
+        const int i = m_outputRaws.indexOf(m_outputRaw);
+        return i >= 0 ? i : 0;
+    }
 
     void setBpm(double value);
     void setMusicalBpm(double value) { setBpm(value * 4.0); }
@@ -141,7 +199,7 @@ public:
 
     Q_INVOKABLE void togglePlay();
     // Cycles a cell empty -> hit -> accented -> empty. Accented cells play
-    // louder; an accented kick ('K') also echoes 100 ms later.
+    // louder; an accented kick ('K') also echoes 100 ms later in the plugin.
     Q_INVOKABLE void toggleCell(int lane, int step);
     // Drag-painting: beginStroke() snapshots the grid, setCellState() edits
     // without touching history, endStroke() commits one undo step.
@@ -173,6 +231,12 @@ public:
     Q_INVOKABLE void setCurrentStep(int step);
     Q_INVOKABLE void clearGrid();
     Q_INVOKABLE void seed();
+    Q_INVOKABLE void toggleChain();
+    Q_INVOKABLE void toggleChainBypass();
+    Q_INVOKABLE void setInputIndex(int index);
+    Q_INVOKABLE void setOutputIndex(int index);
+    Q_INVOKABLE void refreshDevices();
+    Q_INVOKABLE void demoSeed();
 
 signals:
     void bpmChanged();
@@ -192,37 +256,28 @@ signals:
     void styleChanged();
     void historyChanged();
     void samplesChanged();
+    void metersChanged();
+    void chainChanged();
+    void devicesChanged();
+
+private slots:
+    void pollMeters();
+    void refreshChain();
+    void refreshChainStatus();
+    QString activeCtlPath() const;
+    void runCtlAction(const QString &action, const QStringList &args, const QString &busyText);
+    void startDeviceFetch(bool sources);
+    void parseDevices(bool sources, const QString &out);
 
 private:
     struct Sample {
         QString relPath;                        // relative to the samples dir ("<synth: …>" for synth)
         QString absPath;                        // empty for synth samples
         bool synth = false;
-        Mix_Chunk *chunk = nullptr;             // loaded lazily
-        bool loadTried = false;
-        std::unique_ptr<int16_t[]> ownedData;   // synth buffer backing chunk
-        int frames = 0;                         // synth frame count
     };
 
-    struct Generated {
-        Mix_Chunk *chunk = nullptr;
-        std::unique_ptr<int16_t[]> data;
-        ~Generated();
-    };
-
-    bool ensureAudio();
-    bool openAudioDevice(bool dummy);
-    Mix_Chunk *ensureChunk(int lane, int index);
-    Mix_Chunk *chunkForLane(int lane);
-    int playChunk(Mix_Chunk *chunk, int volume);
-    void freeAllChunks();
     bool loadSamples(const QStringList &preserveNames = {});
     void pickRandomSamples();
-    void playLane(int lane, double velocity = 1.0, bool flash = true);
-    void playSnareDelay();
-    void playStep();
-    void onBeatTimeout();
-    int delayAfterStep(int step) const;
     void setHits(int mask, int step);
     void refreshOutput();
     void refreshSampleIndices();
@@ -242,16 +297,12 @@ private:
     void loadSettings();
     void saveSettings();
     void setStatus(const QString &status);
+    void commitParams();
+    void seedDemoDevices();
     double roll() { return std::uniform_real_distribution<double>(0.0, 1.0)(m_rng); }
 
     std::array<std::vector<Sample>, 7> m_lanes;
     std::array<int, 7> m_currentIdx = {-1, -1, -1, -1, -1, -1, -1};
-    std::vector<std::unique_ptr<Generated>> m_generated;
-    bool m_sdlOpened = false;
-    bool m_mixOpened = false;
-    bool m_usingDummy = false;
-    std::chrono::steady_clock::time_point m_lastAudioRetry{};
-    int m_stealChannel = 0;
     int m_realSampleCount = 0;
     int m_synthLaneCount = 0;
     bool m_usingSynth = false;
@@ -283,9 +334,42 @@ private:
     QStringList m_presets;
     QString m_style;
 
-    QTimer m_beatTimer;
-    std::chrono::steady_clock::time_point m_deadline{};
     std::vector<std::chrono::steady_clock::time_point> m_tapTimes;
     std::mt19937 m_rng{std::random_device{}()};
     QString m_configPath;
+
+    // Shared state with the plugin (params out, published state in).
+    AdShared *m_shared = nullptr;
+    QString m_sharedPath;
+    QString m_ctlPath;
+    uint32_t m_seed = 1;
+    std::array<QString, 7> m_lastPath;
+    std::array<unsigned long long, 7> m_epoch{};
+    unsigned int m_lastSerial = 0;
+    double m_levelIn = -120.0;
+    double m_levelOut = -120.0;
+    int m_voices = 0;
+    bool m_running = false;
+
+    // Chain control (autodrums-ctl asynchronously, like the other windows).
+    bool m_chainOn = false;
+    bool m_chainBusy = false;
+    QProcess *m_ctlProc = nullptr;
+    bool m_chainBypassed = false;
+    // hururack slot membership (`hururack --slot-of autodrums`), refreshed
+    // from the chain poll: while racked the rack owns routing.
+    bool m_racked = false;
+    int m_rackSlot = -1;
+    QProcess *m_probeProc = nullptr;
+    QString m_rackBinPath;
+    QString m_rackCtlPath;
+    QStringList m_inputRaws{QStringLiteral("system")};
+    QStringList m_inputLabels{QStringLiteral("System audio (autodrums.sink)")};
+    QStringList m_outputRaws;
+    QStringList m_outputLabels;
+    QString m_inputRaw = QStringLiteral("system");
+    QString m_outputRaw;
+    QProcess *m_devProc = nullptr;
+    bool m_demo = false;
+    QTimer m_meterPoll, m_chainPoll;
 };

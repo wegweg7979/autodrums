@@ -62,7 +62,7 @@ for bad in 'nosuchkey=1' 'bpm=banana' 'bpm=500x' 'playing=2' 'lane9.volume=0.5' 
 done
 
 echo "== CLI --version / --help"
-./autodrums --version | grep -q '^autodrums 1.3.0$' || { echo "FAIL: --version"; exit 1; }
+./autodrums --version | grep -q '^autodrums 2.0.0$' || { echo "FAIL: --version"; exit 1; }
 ./autodrums --help >/dev/null || { echo "FAIL: --help"; exit 1; }
 echo "ok  --version / --help"
 

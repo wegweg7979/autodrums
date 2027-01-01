@@ -135,9 +135,11 @@ void Theme::reload()
 
     // The shell's own font is what the bar is drawn in; a monospace fallback is
     // the honest default when the setting is missing.
-    const QString shellToml = qEnvironmentVariable(
-        "AUTODRUMS_SHELL_TOML",
-        QDir::homePath() + QStringLiteral("/.config/omarchy/shell.toml"));
+    QString shellToml = qEnvironmentVariable("AUTODRUMS_SHELL_TOML");
+    if (shellToml.isEmpty())
+        shellToml = qEnvironmentVariable(
+            "FLEXEQ_SHELL_TOML",
+            QDir::homePath() + QStringLiteral("/.config/omarchy/shell.toml"));
     QFile toml(shellToml);
     if (toml.open(QIODevice::ReadOnly | QIODevice::Text)) {
         static const QRegularExpression fontRe(

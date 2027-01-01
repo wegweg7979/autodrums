@@ -1,4 +1,4 @@
-#include "core.h"
+#include "drummodel.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -9,14 +9,14 @@
 #include <QJsonDocument>
 #include <QSaveFile>
 #include <QSettings>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 
-#include <SDL2/SDL.h>
-#include <SDL2/SDL_mixer.h>
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <utility>
 
@@ -24,12 +24,17 @@ namespace {
 
 constexpr int kLanes = 7;
 constexpr int kSteps = 16;
-constexpr int kSampleRate = 44100;
-constexpr int kChannels = 64;
 constexpr double kDefaultSkipAmount = 0.6;
 constexpr double kDefaultSilenceAmount = 0.005;
 constexpr double kDefaultSamplesAmount = 0.01;
 const char laneChars[kLanes] = {'k', 's', 'h', 'c', 't', 'r', 'o'};
+
+QString resolveSharedPath()
+{
+    char buf[512];
+    if (ad_shared_default_path(buf, sizeof(buf)) != 0) return {};
+    return QString::fromLocal8Bit(buf);
+}
 
 bool fuzzyEq(double a, double b) { return std::abs(a - b) < 1e-9; }
 
@@ -61,177 +66,6 @@ bool validPatterns(const QStringList &patterns)
         if (p.size() != kSteps) return false;
     }
     return true;
-}
-
-// --- synthesized sounds -------------------------------------------------
-// Every buffer is stereo interleaved int16 matching Mix_OpenAudio's format,
-// with a short fade at both ends so nothing clicks.
-
-struct StereoBuffer {
-    std::unique_ptr<int16_t[]> data;
-    int frames = 0;
-};
-
-int16_t clampSample(double v)
-{
-    v = std::clamp(v, -1.0, 1.0);
-    return static_cast<int16_t>(std::lround(v * 30000.0));
-}
-
-void applyFades(int16_t *data, int frames, int channels, int fadeFrames)
-{
-    const int n = std::min(fadeFrames, frames / 2);
-    for (int i = 0; i < n; ++i) {
-        const double g = static_cast<double>(i) / static_cast<double>(n);
-        for (int c = 0; c < channels; ++c) {
-            data[i * channels + c] = static_cast<int16_t>(data[i * channels + c] * g);
-            const int j = frames - 1 - i;
-            data[j * channels + c] = static_cast<int16_t>(data[j * channels + c] * g);
-        }
-    }
-}
-
-struct Noise {
-    std::mt19937 rng;
-    std::uniform_real_distribution<double> dist{-1.0, 1.0};
-    double lp = 0.0;
-    double white() { return dist(rng); }
-    // One-pole high-pass: bright, hissy noise for hats and cymbals.
-    double high(double alpha)
-    {
-        const double x = white();
-        lp += alpha * (x - lp);
-        return x - lp;
-    }
-};
-
-StereoBuffer kickBuffer(int rate, double seconds = 0.28)
-{
-    const int frames = static_cast<int>(rate * seconds);
-    StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-    Noise noise{std::mt19937{12345}};
-    double phase = 0.0;
-    for (int i = 0; i < frames; ++i) {
-        const double t = static_cast<double>(i) / rate;
-        const double freq = 42.0 + 100.0 * std::exp(-t * 9.0);
-        phase += 2.0 * M_PI * freq / rate;
-        const double env = std::exp(-t * 10.0);
-        const double click = 0.25 * std::exp(-t * 70.0) * noise.white();
-        const double s = clampSample(std::sin(phase) * env + click) / 32767.0;
-        buf.data[static_cast<size_t>(i) * 2] = clampSample(s);
-        buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(s);
-    }
-    applyFades(buf.data.get(), frames, 2, rate / 200);
-    return buf;
-}
-
-StereoBuffer sawBuffer(double freq, int rate, int durationMs)
-{
-    const int frames = rate * durationMs / 1000;
-    StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-    const double rc = 1.0 / (500.0 * 2 * M_PI);
-    const double dt = 1.0 / rate;
-    const double alpha = dt / (rc + dt);
-    double prev = 0.0;
-    for (int i = 0; i < frames; ++i) {
-        const double t = static_cast<double>(i) / rate;
-        const double period = static_cast<double>(rate) / freq;
-        double s = 2.0 * (std::fmod(static_cast<double>(i), period) / period - 0.5);
-        s = alpha * s + (1.0 - alpha) * prev;
-        prev = s;
-        s *= std::exp(-t * 4.0);
-        buf.data[static_cast<size_t>(i) * 2] = clampSample(s);
-        buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(s);
-    }
-    applyFades(buf.data.get(), frames, 2, rate / 200);
-    return buf;
-}
-
-StereoBuffer synthBufferForLane(int lane, int rate)
-{
-    Noise noise{std::mt19937{static_cast<unsigned>(1000 + lane * 7919)}};
-    switch (lane) {
-    case 0:
-        return kickBuffer(rate);
-    case 1: { // snare: bright noise burst over a 185 Hz body
-        const int frames = static_cast<int>(rate * 0.22);
-        StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-        Noise noiseR{std::mt19937{4242}};
-        double phase = 0.0;
-        for (int i = 0; i < frames; ++i) {
-            const double t = static_cast<double>(i) / rate;
-            phase += 2.0 * M_PI * 185.0 / rate;
-            const double body = std::sin(phase) * std::exp(-t * 22.0) * 0.5;
-            const double burst = std::exp(-t * 14.0);
-            buf.data[static_cast<size_t>(i) * 2] = clampSample(body + noise.high(0.35) * burst * 0.85);
-            buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(body + noiseR.high(0.35) * burst * 0.85);
-        }
-        applyFades(buf.data.get(), frames, 2, rate / 200);
-        return buf;
-    }
-    case 2: // closed hat
-    case 6: { // open hat: same recipe, longer tail
-        const double seconds = lane == 2 ? 0.06 : 0.4;
-        const double decay = lane == 2 ? 80.0 : 10.0;
-        const int frames = static_cast<int>(rate * seconds);
-        StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-        Noise noiseR{std::mt19937{777}};
-        for (int i = 0; i < frames; ++i) {
-            const double t = static_cast<double>(i) / rate;
-            const double env = std::exp(-t * decay) * 0.8;
-            buf.data[static_cast<size_t>(i) * 2] = clampSample(noise.high(0.4) * env);
-            buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(noiseR.high(0.4) * env);
-        }
-        applyFades(buf.data.get(), frames, 2, rate / 200);
-        return buf;
-    }
-    case 3: { // crash: long bright wash
-        const int frames = static_cast<int>(rate * 1.2);
-        StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-        Noise noiseR{std::mt19937{31337}};
-        for (int i = 0; i < frames; ++i) {
-            const double t = static_cast<double>(i) / rate;
-            const double env = std::exp(-t * 3.0);
-            buf.data[static_cast<size_t>(i) * 2] = clampSample(noise.high(0.25) * env * 0.85);
-            buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(noiseR.high(0.25) * env * 0.85);
-        }
-        applyFades(buf.data.get(), frames, 2, rate / 200);
-        return buf;
-    }
-    case 4: { // tom: pitched sine with a downward sweep
-        const int frames = static_cast<int>(rate * 0.35);
-        StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-        double phase = 0.0;
-        for (int i = 0; i < frames; ++i) {
-            const double t = static_cast<double>(i) / rate;
-            const double freq = 55.0 + 65.0 * std::exp(-t * 3.0);
-            phase += 2.0 * M_PI * freq / rate;
-            const double s = std::sin(phase) * std::exp(-t * 7.0);
-            buf.data[static_cast<size_t>(i) * 2] = clampSample(s);
-            buf.data[static_cast<size_t>(i) * 2 + 1] = clampSample(s);
-        }
-        applyFades(buf.data.get(), frames, 2, rate / 200);
-        return buf;
-    }
-    case 5: { // ride: metallic partials plus a noise ping
-        const int frames = static_cast<int>(rate * 0.9);
-        StereoBuffer buf{std::make_unique<int16_t[]>(static_cast<size_t>(frames) * 2), frames};
-        static const double partials[] = {420.0, 563.0, 845.0, 1180.0};
-        for (int i = 0; i < frames; ++i) {
-            const double t = static_cast<double>(i) / rate;
-            double s = noise.high(0.3) * std::exp(-t * 6.0) * 0.35;
-            for (double f : partials)
-                s += std::sin(2.0 * M_PI * f * t) * std::exp(-t * 3.5) * 0.16;
-            const double v = clampSample(s) ;
-            buf.data[static_cast<size_t>(i) * 2] = v;
-            buf.data[static_cast<size_t>(i) * 2 + 1] = v;
-        }
-        applyFades(buf.data.get(), frames, 2, rate / 200);
-        return buf;
-    }
-    default:
-        return kickBuffer(rate);
-    }
 }
 
 const std::vector<double> bassFrequencies = {
@@ -383,7 +217,7 @@ int laneForSamplePath(const QString &path)
 
 } // namespace autodrums
 
-DrumModel::DrumModel(QObject *parent)
+DrumModel::DrumModel(const QString &ctlPath, QObject *parent)
     : QObject(parent)
 {
     m_patterns = {
@@ -402,39 +236,67 @@ DrumModel::DrumModel(QObject *parent)
     m_volumesVar.clear();
     for (double v : m_volumes) m_volumesVar.append(v);
 
-    m_beatTimer.setTimerType(Qt::PreciseTimer);
-    m_beatTimer.setSingleShot(true);
-    connect(&m_beatTimer, &QTimer::timeout, this, &DrumModel::onBeatTimeout);
+    // The plugin's skip/silence RNG seed: chosen once, kept across every
+    // params rewrite so a window session does not re-seed the sequencer
+    // on each edit.
+    m_seed = QRandomGenerator::global()->generate() | 1u;
 
-    m_configPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/autodrums";
+    const QByteArray envCtl = qgetenv("AUTODRUMS_CTL");
+    if (!ctlPath.isEmpty()) m_ctlPath = ctlPath;
+    else if (!envCtl.isEmpty()) m_ctlPath = QString::fromLocal8Bit(envCtl);
+    else m_ctlPath = QStringLiteral("autodrums-ctl");
+    // Rack tools (tests may override both).
+    {
+        const QString rackBin = qEnvironmentVariable("AUTODRUMS_RACK_BIN");
+        m_rackBinPath = rackBin.isEmpty() ? QStringLiteral("hururack") : rackBin;
+        const QString rackCtl = qEnvironmentVariable("AUTODRUMS_RACK_CTL");
+        m_rackCtlPath = rackCtl.isEmpty() ? QStringLiteral("hururack-ctl") : rackCtl;
+    }
+
+    // XDG_CONFIG_HOME directly (like the sibling windows' state dirs):
+    // QStandardPaths caches ConfigLocation after the first call, which would
+    // leak one test's settings.ini into the next sandbox.
+    {
+        const QByteArray cfgEnv = qgetenv("XDG_CONFIG_HOME");
+        const QString cfgBase = cfgEnv.isEmpty()
+            ? QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+            : QString::fromLocal8Bit(cfgEnv);
+        m_configPath = cfgBase + "/autodrums";
+    }
     QDir().mkpath(m_configPath);
     m_presets = listPresets();
 
     loadSamples();
     loadSettings();
+
+    m_sharedPath = resolveSharedPath();
+    if (!m_sharedPath.isEmpty())
+        m_shared = ad_shared_open(m_sharedPath.toLocal8Bit().constData(), 1);
+    commitParams();
+
+    m_meterPoll.setInterval(33);
+    connect(&m_meterPoll, &QTimer::timeout, this, &DrumModel::pollMeters);
+    m_meterPoll.start();
+
+    m_chainPoll.setInterval(3000);
+    connect(&m_chainPoll, &QTimer::timeout, this, &DrumModel::refreshChain);
+    m_chainPoll.start();
+    QTimer::singleShot(0, this, &DrumModel::refreshChain);
+    refreshDevices();
 }
 
-DrumModel::Generated::~Generated()
-{
-    if (chunk) Mix_FreeChunk(chunk);
-}
 
 DrumModel::~DrumModel()
 {
-    m_beatTimer.stop();
+    m_meterPoll.stop();
+    m_chainPoll.stop();
+    if (m_devProc) { m_devProc->disconnect(this); m_devProc->kill(); m_devProc->waitForFinished(200); }
+    if (m_ctlProc) { m_ctlProc->kill(); m_ctlProc->waitForFinished(200); }
+    if (m_probeProc) { m_probeProc->disconnect(this); m_probeProc->kill(); m_probeProc->waitForFinished(200); }
     saveSettings();
-    // Stop everything that could still be reading a chunk (or its backing
-    // buffer) before freeing them, and only then tear the mixer down.
-    if (m_mixOpened) Mix_HaltChannel(-1);
-    m_generated.clear();
-    freeAllChunks();
-    if (m_mixOpened) {
-        Mix_CloseAudio();
-        m_mixOpened = false;
-    }
-    if (m_sdlOpened) {
-        SDL_Quit();
-        m_sdlOpened = false;
+    if (m_shared) {
+        ad_shared_close(m_shared);
+        m_shared = nullptr;
     }
 }
 
@@ -462,149 +324,8 @@ QString DrumModel::samplesDir() const
     return candidates.first();
 }
 
-// SDL reads SDL_AUDIODRIVER when the audio subsystem initializes, so the
-// override has to be in place across a subsystem restart and removed again
-// afterwards; leaving it set in the environment would pin every later open
-// to the dummy driver.
-bool DrumModel::openAudioDevice(bool dummy)
-{
-    const QByteArray saved = qgetenv("SDL_AUDIODRIVER");
-    if (dummy) qputenv("SDL_AUDIODRIVER", "dummy");
-    else if (!saved.isEmpty()) qunsetenv("SDL_AUDIODRIVER");
-    if (SDL_WasInit(SDL_INIT_AUDIO)) SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    const bool inited = SDL_InitSubSystem(SDL_INIT_AUDIO) == 0;
-    const bool opened = inited && Mix_OpenAudio(kSampleRate, AUDIO_S16SYS, 2, 512) >= 0;
-    if (!saved.isEmpty()) qputenv("SDL_AUDIODRIVER", saved);
-    else qunsetenv("SDL_AUDIODRIVER");
-    m_sdlOpened = true;
-    return opened;
-}
-
-bool DrumModel::ensureAudio()
-{
-    const auto startUsing = [this]() {
-        m_mixOpened = true;
-        Mix_AllocateChannels(kChannels);
-    };
-    if (m_mixOpened) {
-        // We fell back to the dummy driver earlier; now and then retry the
-        // real device so a transient failure (busy card at startup) does not
-        // leave the session silent forever.
-        if (m_usingDummy) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now - m_lastAudioRetry >= std::chrono::seconds(5)) {
-                m_lastAudioRetry = now;
-                Mix_CloseAudio();
-                m_mixOpened = false;
-                if (openAudioDevice(false)) {
-                    m_usingDummy = false;
-                    startUsing();
-                    return true;
-                }
-                if (openAudioDevice(true)) {
-                    startUsing();
-                    return true;
-                }
-            }
-        }
-        return true;
-    }
-    if (openAudioDevice(false)) {
-        m_usingDummy = false;
-        startUsing();
-        return true;
-    }
-    // No device (headless CI, --status, a container): fall back to the dummy
-    // driver so the machine still runs and tests stay meaningful.
-    if (openAudioDevice(true)) {
-        m_usingDummy = true;
-        m_lastAudioRetry = std::chrono::steady_clock::now();
-        startUsing();
-        return true;
-    }
-    setStatus(QStringLiteral("audio open failed: %1").arg(Mix_GetError()));
-    return false;
-}
-
-void DrumModel::freeAllChunks()
-{
-    // SDL_mixer forbids freeing a chunk that a channel is still playing
-    // (reloadSamples() can run mid-transport), so silence the mixer first.
-    if (m_mixOpened) Mix_HaltChannel(-1);
-    for (auto &lane : m_lanes) {
-        for (auto &sample : lane) {
-            if (sample.chunk) {
-                Mix_FreeChunk(sample.chunk);
-                sample.chunk = nullptr;
-            }
-            sample.loadTried = false;
-            sample.ownedData.reset();
-        }
-    }
-}
-
-Mix_Chunk *DrumModel::ensureChunk(int lane, int index)
-{
-    if (lane < 0 || lane >= kLanes) return nullptr;
-    auto &samples = m_lanes[lane];
-    if (index < 0 || index >= static_cast<int>(samples.size())) return nullptr;
-    Sample &sample = samples[static_cast<size_t>(index)];
-    if (sample.chunk) return sample.chunk;
-    if (sample.loadTried) return nullptr;
-    if (!ensureAudio()) {
-        sample.loadTried = true;
-        return nullptr;
-    }
-    sample.loadTried = true;
-    if (sample.synth) {
-        StereoBuffer buf = synthBufferForLane(lane, kSampleRate);
-        sample.ownedData = std::move(buf.data);
-        sample.frames = buf.frames;
-        sample.chunk = Mix_QuickLoad_RAW(reinterpret_cast<Uint8 *>(sample.ownedData.get()),
-                                          buf.frames * 2 * static_cast<int>(sizeof(int16_t)));
-        return sample.chunk;
-    }
-    sample.chunk = Mix_LoadWAV(sample.absPath.toStdString().c_str());
-    return sample.chunk;
-}
-
-Mix_Chunk *DrumModel::chunkForLane(int lane)
-{
-    if (lane < 0 || lane >= kLanes) return nullptr;
-    const int n = static_cast<int>(m_lanes[lane].size());
-    if (n == 0) return nullptr;
-    int start = m_currentIdx[lane];
-    if (start < 0 || start >= n) start = 0;
-    for (int i = 0; i < n; ++i) {
-        const int idx = (start + i) % n;
-        if (Mix_Chunk *chunk = ensureChunk(lane, idx)) {
-            if (idx != m_currentIdx[lane]) {
-                // The selected file would not load; move on to one that does.
-                m_currentIdx[lane] = idx;
-                refreshSampleIndices();
-                refreshOutput();
-            }
-            return chunk;
-        }
-    }
-    return nullptr;
-}
-
-int DrumModel::playChunk(Mix_Chunk *chunk, int volume)
-{
-    if (!chunk || !m_mixOpened) return -1;
-    int ch = Mix_GroupAvailable(-1);
-    if (ch < 0) {
-        ch = m_stealChannel;
-        m_stealChannel = (m_stealChannel + 1) % kChannels;
-    }
-    Mix_Volume(ch, std::clamp(volume, 0, 128));
-    return Mix_PlayChannel(ch, chunk, 0);
-}
-
 bool DrumModel::loadSamples(const QStringList &preserveNames)
 {
-    freeAllChunks();
     for (auto &lane : m_lanes) lane.clear();
     m_currentIdx.fill(-1);
     m_realSampleCount = 0;
@@ -683,6 +404,8 @@ void DrumModel::reloadSamples()
                             : QString());
     }
     loadSamples(preserve);
+    for (int lane = 0; lane < kLanes; ++lane) ++m_epoch[lane];
+    commitParams();
 }
 
 void DrumModel::rebuildOptions()
@@ -724,38 +447,20 @@ void DrumModel::pickRandomSamples()
     }
     refreshSampleIndices();
     refreshOutput();
+    commitParams();
 }
 
-void DrumModel::playLane(int lane, double velocity, bool flash)
-{
-    if (lane < 0 || lane >= kLanes) return;
-    Mix_Chunk *chunk = chunkForLane(lane);
-    if (!chunk) return;
-    const double laneVolume = std::clamp(m_volumes.value(lane, 1.0), 0.0, 1.0);
-    const int vol = std::clamp(qRound(laneVolume * velocity * 128.0), 0, 128);
-    if (playChunk(chunk, vol) < 0) return;
-    if (flash) setHits(1 << lane, m_currentStep);
-}
 
 void DrumModel::playPad(int index)
 {
-    if (index >= 0 && index <= 6) playLane(index, 1.0);
-    else if (index == 7) playSnareDelay();
+    if (index < 0 || index > 7) return;
+    if (m_shared) {
+        const AdEvent event{AD_EV_PAD, static_cast<uint32_t>(index), 0};
+        ad_shared_push_event(m_shared, &event);
+    }
+    setHits(1 << (index == 7 ? 1 : index), m_currentStep);
 }
 
-void DrumModel::playSnareDelay()
-{
-    const int lane = 1;
-    if (chunkForLane(lane) == nullptr) return;
-    const double laneVolume = std::clamp(m_volumes.value(lane, 1.0), 0.0, 1.0);
-    for (int i = 0; i < 4; ++i) {
-        const int vol = std::clamp(qRound(laneVolume * 128.0 / std::pow(2.0, i)), 0, 128);
-        QTimer::singleShot(i * 90, this, [this, lane, vol]() {
-            if (Mix_Chunk *chunk = chunkForLane(lane)) playChunk(chunk, vol);
-        });
-    }
-    setHits(1 << lane, m_currentStep);
-}
 
 void DrumModel::setHits(int mask, int step)
 {
@@ -780,107 +485,24 @@ void DrumModel::setHits(int mask, int step)
     });
 }
 
-int DrumModel::delayAfterStep(int step) const
-{
-    const double base = 60000.0 / m_bpm;
-    const double factor = (step % 2 == 0) ? (1.0 + m_swing) : (1.0 - m_swing);
-    return qMax(1, qRound(base * factor));
-}
 
-void DrumModel::onBeatTimeout()
-{
-    if (!m_playing) return;
-    const auto now = std::chrono::steady_clock::now();
-    const double baseMs = 60000.0 / m_bpm;
-    // Resync instead of bursting catch-up beats after a stall (window drag,
-    // suspend, debugger). Normal ticks accumulate on the deadline, so the
-    // tempo does not drift the way a plain repeating QTimer does.
-    if (now > m_deadline + std::chrono::milliseconds(static_cast<long long>(2.0 * baseMs)))
-        m_deadline = now;
-    playStep();
-    const int played = (m_currentStep + kSteps - 1) % kSteps;
-    m_deadline += std::chrono::milliseconds(delayAfterStep(played));
-    const auto wait = std::chrono::duration_cast<std::chrono::milliseconds>(m_deadline - now);
-    m_beatTimer.start(qMax(1LL, static_cast<long long>(wait.count())));
-}
 
-void DrumModel::playStep()
-{
-    const int step = m_currentStep;
-
-    // Random silence rests the step (the pattern still advances).
-    if (m_silenceAmount > 0.0 && roll() < m_silenceAmount) {
-        m_currentStep = (step + 1) % kSteps;
-        emit currentStepChanged();
-        setHits(0, m_currentStep);
-        return;
-    }
-
-    // "Random beat skip" steps over a beat, shifting the pattern instead
-    // of muting it (same as the original player).
-    int playStepIdx = step;
-    if (m_skipAmount > 0.0 && roll() < m_skipAmount)
-        playStepIdx = (playStepIdx + 1) % kSteps;
-
-    if (m_samplesAmount > 0.0 && roll() < m_samplesAmount)
-        pickRandomSamples();
-
-    int mask = 0;
-    for (int lane = 0; lane < kLanes; ++lane) {
-        const QString &pattern = m_patterns[lane];
-        const QChar ch = playStepIdx < pattern.size() ? pattern.at(playStepIdx) : QChar(' ');
-        if (ch == QChar(' ')) continue;
-        const bool accent = ch.isUpper();
-        playLane(lane, accent ? 1.0 : 0.85, false);
-        mask |= (1 << lane);
-        if (lane == 0 && accent) {
-            // The double-kick echo that 'K' has always meant.
-            QTimer::singleShot(100, this, [this]() { playLane(0, 0.7, false); });
-        }
-    }
-
-    m_currentStep = (playStepIdx + 1) % kSteps;
-    emit currentStepChanged();
-    setHits(mask, playStepIdx);
-}
 
 void DrumModel::playSaw()
 {
-    // Generated keys can be the very first action, so make sure the mixer is
-    // open before asking it to play anything (and before QuickLoad_RAW).
-    if (!ensureAudio()) return;
     const double freq =
         bassFrequencies.at(std::uniform_int_distribution<size_t>(0, bassFrequencies.size() - 1)(m_rng)) * 4.0;
-    const int ms = 180;
-    StereoBuffer buf = sawBuffer(freq, kSampleRate, ms);
-    auto generated = std::make_unique<Generated>();
-    generated->data = std::move(buf.data);
-    generated->chunk = Mix_QuickLoad_RAW(reinterpret_cast<Uint8 *>(generated->data.get()),
-                                          buf.frames * 2 * static_cast<int>(sizeof(int16_t)));
-    if (!generated->chunk) return;
-    Generated *raw = generated.get();
-    m_generated.push_back(std::move(generated));
-    playChunk(raw->chunk, 110);
-    QTimer::singleShot(ms + 250, this, [this, raw]() {
-        std::erase_if(m_generated, [raw](const std::unique_ptr<Generated> &g) { return g.get() == raw; });
-    });
+    if (!m_shared) return;
+    const AdEvent event{AD_EV_SAW, static_cast<uint32_t>(freq), 0};
+    ad_shared_push_event(m_shared, &event);
 }
 
 void DrumModel::playKick()
 {
-    if (!ensureAudio()) return;
-    StereoBuffer buf = kickBuffer(kSampleRate);
-    auto generated = std::make_unique<Generated>();
-    generated->data = std::move(buf.data);
-    generated->chunk = Mix_QuickLoad_RAW(reinterpret_cast<Uint8 *>(generated->data.get()),
-                                          buf.frames * 2 * static_cast<int>(sizeof(int16_t)));
-    if (!generated->chunk) return;
-    Generated *raw = generated.get();
-    m_generated.push_back(std::move(generated));
-    playChunk(raw->chunk, 120);
-    QTimer::singleShot(700, this, [this, raw]() {
-        std::erase_if(m_generated, [raw](const std::unique_ptr<Generated> &g) { return g.get() == raw; });
-    });
+    if (m_shared) {
+        const AdEvent event{AD_EV_KICK, 0, 0};
+        ad_shared_push_event(m_shared, &event);
+    }
     setHits(1 << 0, m_currentStep);
 }
 
@@ -919,6 +541,7 @@ void DrumModel::restoreGrid(const QString &snapshot)
     for (int lane = 0; lane < kLanes; ++lane) m_patterns.append(sanitizePattern(patterns[lane], lane));
     m_gridVar = gridToVariant();
     emit gridChanged();
+    commitParams();
 }
 
 int DrumModel::cellState(int lane, int step) const
@@ -985,6 +608,7 @@ void DrumModel::commitGrid()
         emit styleChanged();
     }
     emit historyChanged();
+    commitParams();
 }
 
 void DrumModel::randomizePattern()
@@ -1103,6 +727,7 @@ void DrumModel::loadPreset(const QString &name)
     }
     pushUndo();
     fromJson(doc.object());
+    commitParams();
     m_preset = name.trimmed();
     setStatus(QStringLiteral("Loaded preset %1").arg(m_preset));
     emit presetChanged();
@@ -1173,6 +798,7 @@ void DrumModel::loadStyle(const QString &name)
     obj.insert(QStringLiteral("silenceAmount"), match->silenceAmount);
     obj.insert(QStringLiteral("samplesAmount"), match->samplesAmount);
     fromJson(obj);
+    commitParams();
     if (!m_preset.isEmpty()) {
         m_preset.clear();
         emit presetChanged();
@@ -1314,6 +940,7 @@ void DrumModel::setBpm(double value)
     if (fuzzyEq(m_bpm, value)) return;
     m_bpm = value;
     emit bpmChanged();
+    commitParams();
 }
 
 void DrumModel::setSwing(double value)
@@ -1322,19 +949,15 @@ void DrumModel::setSwing(double value)
     if (fuzzyEq(m_swing, value)) return;
     m_swing = value;
     emit swingChanged();
+    commitParams();
 }
 
 void DrumModel::setPlaying(bool value)
 {
     if (m_playing == value) return;
     m_playing = value;
-    if (value) {
-        m_deadline = std::chrono::steady_clock::now();
-        m_beatTimer.start(0);
-    } else {
-        m_beatTimer.stop();
-    }
     emit playingChanged();
+    commitParams();
 }
 
 void DrumModel::setRandomSkip(bool value)
@@ -1358,6 +981,7 @@ void DrumModel::setSkipAmount(double value)
     if (fuzzyEq(m_skipAmount, value)) return;
     m_skipAmount = value;
     emit randomChanged();
+    commitParams();
 }
 
 void DrumModel::setSilenceAmount(double value)
@@ -1366,6 +990,7 @@ void DrumModel::setSilenceAmount(double value)
     if (fuzzyEq(m_silenceAmount, value)) return;
     m_silenceAmount = value;
     emit randomChanged();
+    commitParams();
 }
 
 void DrumModel::setSamplesAmount(double value)
@@ -1374,6 +999,7 @@ void DrumModel::setSamplesAmount(double value)
     if (fuzzyEq(m_samplesAmount, value)) return;
     m_samplesAmount = value;
     emit randomChanged();
+    commitParams();
 }
 
 void DrumModel::setGrid(const QVariantList &grid)
@@ -1413,6 +1039,7 @@ void DrumModel::setGrid(const QVariantList &grid)
     for (const auto &p : patterns) m_patterns.append(p);
     m_gridVar = gridToVariant();
     emit gridChanged();
+    commitParams();
 }
 
 void DrumModel::setVolumes(const QVariantList &volumes)
@@ -1425,6 +1052,7 @@ void DrumModel::setVolumes(const QVariantList &volumes)
         m_volumesVar.append(clamped);
     }
     emit volumesChanged();
+    commitParams();
 }
 
 void DrumModel::setSampleIndices(const QVariantList &indices)
@@ -1437,6 +1065,7 @@ void DrumModel::setSampleIndices(const QVariantList &indices)
     }
     refreshSampleIndices();
     refreshOutput();
+    commitParams();
 }
 
 void DrumModel::setPreset(const QString &name)
@@ -1507,6 +1136,7 @@ void DrumModel::setVolume(int lane, double volume)
         m_volumesVar[lane] = v;
     }
     emit volumesChanged();
+    commitParams();
 }
 
 void DrumModel::setSample(int lane, int index)
@@ -1516,6 +1146,7 @@ void DrumModel::setSample(int lane, int index)
     m_currentIdx[lane] = index;
     refreshSampleIndices();
     refreshOutput();
+    commitParams();
 }
 
 void DrumModel::setCurrentStep(int step)
@@ -1603,4 +1234,376 @@ void DrumModel::saveSettings()
     for (const char *key : {"grid", "bpm", "randomSkip", "randomSilence", "randomSamples", "volumes", "samples"})
         settings.remove(QString::fromLatin1(key));
     settings.sync();
+}
+
+void DrumModel::commitParams()
+{
+    if (!m_shared) return;
+    AdParams p;
+    std::memset(&p, 0, sizeof(p));
+    p.bpm = m_bpm;
+    p.swing = m_swing;
+    p.skip_amount = static_cast<float>(m_skipAmount);
+    p.silence_amount = static_cast<float>(m_silenceAmount);
+    p.samples_amount = static_cast<float>(m_samplesAmount);
+    for (int lane = 0; lane < kLanes; ++lane)
+        p.lane_vol[lane] = static_cast<float>(std::clamp(m_volumes.value(lane, 1.0), 0.0, 1.0));
+    p.master = 1.0f;
+    p.ceiling = -1.0f;
+    p.playing = m_playing ? 1 : 0;
+    p.seed = m_seed;
+    for (int lane = 0; lane < kLanes; ++lane) {
+        const QString pattern = sanitizePattern(m_patterns.value(lane), lane);
+        for (int step = 0; step < kSteps; ++step)
+            p.grid[lane][step] = pattern.at(step).toLatin1();
+        QString path;
+        const int idx = m_currentIdx[lane];
+        if (idx >= 0 && idx < static_cast<int>(m_lanes[lane].size())) {
+            const Sample &sample = m_lanes[lane][static_cast<size_t>(idx)];
+            if (!sample.synth && QFileInfo(sample.absPath).isFile())
+                path = sample.absPath;
+        }
+        // A changed selection bumps the lane's reload epoch so the plugin
+        // reloads that lane's file; an unchanged path keeps its epoch.
+        if (path != m_lastPath[lane]) {
+            ++m_epoch[lane];
+            m_lastPath[lane] = path;
+        }
+        p.reload_epoch[lane] = m_epoch[lane];
+        const QByteArray bytes = path.toLocal8Bit();
+        std::strncpy(p.sample_path[lane], bytes.constData(), AD_PATH_MAX - 1);
+        p.sample_path[lane][AD_PATH_MAX - 1] = '\0';
+    }
+    ad_shared_write_params(m_shared, &p);
+}
+
+void DrumModel::pollMeters()
+{
+    if (m_demo) return;
+    if (!m_shared) return;
+    bool metersDirty = false;
+    const bool running = m_shared->running != 0;
+    if (running != m_running) { m_running = running; metersDirty = true; }
+    if (m_shared->in_level_db != m_levelIn) { m_levelIn = m_shared->in_level_db; metersDirty = true; }
+    if (m_shared->out_level_db != m_levelOut) { m_levelOut = m_shared->out_level_db; metersDirty = true; }
+    if (m_shared->voices != m_voices) { m_voices = m_shared->voices; metersDirty = true; }
+    if (metersDirty) emit metersChanged();
+
+    const unsigned int serial = m_shared->step_serial;
+    if (serial == m_lastSerial) return;
+    m_lastSerial = serial;
+    m_currentStep = static_cast<int>(m_shared->current_step % kSteps);
+    emit currentStepChanged();
+    // GUI-owned sample swapping: the window owns the library, so on a step
+    // tick it may re-pick every lane's sample (commitParams then bumps the
+    // reload epochs). The plugin ignores samples_amount itself.
+    if (m_playing && m_samplesAmount > 0.0 && roll() < m_samplesAmount)
+        pickRandomSamples();
+    setHits(static_cast<int>(m_shared->hit_mask), m_currentStep);
+}
+
+void DrumModel::demoSeed()
+{
+    m_demo = true;
+    m_running = true;
+    m_levelIn = -14.2;
+    m_levelOut = -16.8;
+    seedDemoDevices();
+    emit metersChanged();
+}
+
+// ---- chain control (autodrums-ctl asynchronously, like the other windows) ----
+
+void DrumModel::refreshChain()
+{
+    if (m_demo || m_chainBusy || m_probeProc) return;
+    // Rack membership first, so the pickers can lock while autodrums is a
+    // hururack slot. rc 0 with a slot number = racked; anything else (label
+    // absent, hururack not installed) = standalone. The status read below
+    // then follows the matching ctl, exactly as the toggles do.
+    auto *probe = new QProcess(this);
+    m_probeProc = probe;
+    connect(probe, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, probe](int rc, QProcess::ExitStatus status) {
+                bool racked = false;
+                int slot = -1;
+                if (status == QProcess::NormalExit && rc == 0) {
+                    bool ok = false;
+                    const int v = QString::fromLocal8Bit(probe->readAllStandardOutput()).trimmed().toInt(&ok);
+                    if (ok && v >= 0) { racked = true; slot = v; }
+                }
+                if (m_probeProc == probe) m_probeProc = nullptr;
+                probe->deleteLater();
+                if (racked != m_racked || slot != m_rackSlot) {
+                    m_racked = racked;
+                    m_rackSlot = slot;
+                    emit chainChanged();
+                }
+                refreshChainStatus();
+            });
+    connect(probe, &QProcess::errorOccurred, this, [this, probe](QProcess::ProcessError) {
+        if (m_probeProc == probe) m_probeProc = nullptr;
+        probe->deleteLater();
+        const bool was = m_racked;
+        m_racked = false;
+        m_rackSlot = -1;
+        if (was) emit chainChanged();
+        refreshChainStatus();
+    });
+    probe->start(m_rackBinPath, {QStringLiteral("--slot-of"), QStringLiteral("autodrums")});
+}
+
+QString DrumModel::activeCtlPath() const
+{
+    return m_racked ? m_rackCtlPath : m_ctlPath;
+}
+
+void DrumModel::refreshChainStatus()
+{
+    if (m_chainBusy) return;
+    auto *proc = new QProcess(this);
+    proc->start(activeCtlPath(), {QStringLiteral("status")});
+    connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, proc](int, QProcess::ExitStatus) {
+                const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput());
+                bool on = false;
+                bool byp = false;
+                QString inp;
+                QString tgt;
+                for (const QString &line : out.split('\n')) {
+                    if (line.startsWith(QLatin1String("conf:")) &&
+                        !line.contains(QLatin1String("(none)")))
+                        on = true;
+                    if (line.startsWith(QLatin1String("bypassed:")))
+                        byp = line.contains(QLatin1String("yes"));
+                    if (line.startsWith(QLatin1String("input:")))
+                        inp = line.mid(6).trimmed();
+                    if (line.startsWith(QLatin1String("target:")))
+                        tgt = line.mid(7).trimmed();
+                }
+                if (on != m_chainOn) {
+                    m_chainOn = on;
+                    emit chainChanged();
+                }
+                if (m_chainBypassed != byp) { m_chainBypassed = byp; emit chainChanged(); }
+                bool devChanged = false;
+                if (!inp.isEmpty() && inp != QStringLiteral("(unset)") && m_inputRaw != inp) { m_inputRaw = inp; devChanged = true; }
+                if (m_outputRaw != tgt) { m_outputRaw = tgt; devChanged = true; }
+                if (devChanged) emit devicesChanged();
+
+                proc->deleteLater();
+            });
+    connect(proc, &QProcess::errorOccurred, this, [proc]() { proc->deleteLater(); });
+}
+
+
+// Generic ctl action (bypass/use/input/output): same async pattern and
+// status reporting as toggleChain, with the action's arguments appended.
+void DrumModel::runCtlAction(const QString &action, const QStringList &args, const QString &busyText)
+{
+    if (m_chainBusy) return;
+    const QString prog = activeCtlPath();
+    m_chainBusy = true;
+    emit chainChanged();
+    setStatus(busyText);
+    QProcess *p = new QProcess(this);
+    m_ctlProc = p;
+    connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError) {
+        if (m_ctlProc == p) m_ctlProc = nullptr;
+        m_chainBusy = false;
+        emit chainChanged();
+        setStatus(QStringLiteral("%1 is not available (install it with 'make install')").arg(p->program()));
+        p->deleteLater();
+    });
+    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, p, action](int rc, QProcess::ExitStatus) {
+        const QString out = QString::fromLocal8Bit(p->readAllStandardOutput());
+        const QString err = QString::fromLocal8Bit(p->readAllStandardError()).trimmed();
+        const QStringList lines = out.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+        const QString last = lines.isEmpty() ? QString() : lines.last().trimmed();
+        if (m_ctlProc != p) { p->deleteLater(); return; }
+        m_ctlProc = nullptr;
+        m_chainBusy = false;
+        if (rc == 0 && action == QLatin1String("bypass")) m_chainBypassed = true;
+        else if (rc == 0 && action == QLatin1String("use")) m_chainBypassed = false;
+        emit chainChanged();
+        if (rc != 0)
+            setStatus(err.isEmpty() ? QStringLiteral("%1 %2 failed (rc %3)").arg(p->program(), action).arg(rc)
+                                    : err);
+        else
+            setStatus(last.isEmpty() ? QStringLiteral("chain %1").arg(action) : last);
+        p->deleteLater();
+        QTimer::singleShot(1200, this, &DrumModel::refreshChain);
+    });
+    p->start(prog, QStringList{action} + args);
+}
+
+// True chain bypass (routing/mute, never a restart). Distinct from any
+// DSP-level bypass the plugin itself may have.
+void DrumModel::toggleChainBypass()
+{
+    if (m_chainBusy || !m_chainOn) return;
+    if (m_chainBypassed)
+        runCtlAction(QStringLiteral("use"), {},
+                     QStringLiteral("routing audio back through the chain…"));
+    else
+        runCtlAction(QStringLiteral("bypass"), {},
+                     QStringLiteral("bypassing the chain — audio goes straight to hardware, no restart…"));
+}
+
+// Input/output selection (like the other windows' pickers). Selections are
+// applied optimistically; the status poll corrects them if the ctl command
+// failed. Applying one restarts PipeWire — the busy text says so.
+void DrumModel::setInputIndex(int index)
+{
+    // Only an in-flight ctl command blocks the choice: gating on m_ctlProc
+    // too meant any selection that landed while the 3 s status poll owned it
+    // was dropped (the ComboBox had already moved, so it silently reverted).
+    if (m_chainBusy) return;
+    if (index < 0 || index >= m_inputRaws.size()) return;
+    const QString raw = m_inputRaws.value(index);
+    if (raw == m_inputRaw) return;
+    m_inputRaw = raw;
+    emit devicesChanged();
+    runCtlAction(QStringLiteral("input"), QStringList{raw},
+                 QStringLiteral("switching chain input — PipeWire restarts, audio drops ~2 s…"));
+}
+
+void DrumModel::setOutputIndex(int index)
+{
+    if (m_chainBusy) return;
+    if (index < 0 || index >= m_outputRaws.size()) return;
+    const QString raw = m_outputRaws.value(index);
+    if (raw == m_outputRaw) return;
+    m_outputRaw = raw;
+    emit devicesChanged();
+    runCtlAction(QStringLiteral("output"), QStringList{raw},
+                 QStringLiteral("switching chain output — PipeWire restarts, audio drops ~2 s…"));
+}
+
+void DrumModel::refreshDevices()
+{
+    if (m_devProc) return;
+    if (m_demo) {  // a demo render must not depend on this machine's session
+        seedDemoDevices();
+        return;
+    }
+    startDeviceFetch(true);
+}
+
+void DrumModel::startDeviceFetch(bool sources)
+{
+    const QString prog = m_ctlPath;
+    QProcess *p = new QProcess(this);
+    m_devProc = p;
+    connect(p, &QProcess::errorOccurred, this, [this, p, sources](QProcess::ProcessError) {
+        if (m_devProc == p) m_devProc = nullptr;
+        p->deleteLater();
+        if (sources) startDeviceFetch(false);
+    });
+    connect(p, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+            this, [this, p, sources](int rc, QProcess::ExitStatus) {
+        if (m_devProc != p) { p->deleteLater(); return; }
+        m_devProc = nullptr;
+        if (rc == 0)
+            parseDevices(sources, QString::fromLocal8Bit(p->readAllStandardOutput()));
+        p->deleteLater();
+        if (sources) startDeviceFetch(false);
+    });
+    p->start(prog, QStringList{sources ? QStringLiteral("sources") : QStringLiteral("sinks")});
+}
+
+// The ctl's sources/sinks output is "name<TAB>description" per line.
+void DrumModel::parseDevices(bool sources, const QString &out)
+{
+    QStringList raws;
+    QStringList labels;
+    if (sources) {
+        raws << QStringLiteral("system");
+        labels << QStringLiteral("System audio (autodrums.sink)");
+    }
+    const QStringList lines = out.split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QStringList parts = line.split(QLatin1Char('\t'));
+        if (parts.isEmpty()) continue;
+        const QString name = parts.value(0).trimmed();
+        if (name.isEmpty()) continue;
+        const QString desc = parts.value(1).trimmed();
+        raws << name;
+        labels << (desc.isEmpty() ? name : desc);
+    }
+    // Keep a selection that is no longer listed (unplugged mic, renamed sink)
+    // in the list, marked, instead of silently falling back to entry 0 —
+    // otherwise the picker claims "System audio" while the chain still taps
+    // the missing device.
+    if (sources) {
+        if (!raws.contains(m_inputRaw)) {
+            raws << m_inputRaw;
+            labels << m_inputRaw + QStringLiteral(" (not present)");
+        }
+        m_inputLabels = labels;
+        m_inputRaws = raws;
+    } else {
+        if (!m_outputRaw.isEmpty() && !raws.contains(m_outputRaw)) {
+            raws << m_outputRaw;
+            labels << m_outputRaw + QStringLiteral(" (not present)");
+        }
+        m_outputRaws = raws;
+        m_outputLabels = labels;
+    }
+    emit devicesChanged();
+}
+
+// Placeholder in/out entries for --demo: the pickers are part of the window,
+// so an offscreen render should show them filled without asking the host's
+// PipeWire session for anything.
+void DrumModel::seedDemoDevices()
+{
+    m_inputRaws = { QStringLiteral("system"),
+                    QStringLiteral("alsa_input.pci-0000_00_1f.3.analog-stereo"),
+                    QStringLiteral("alsa_output.pci-0000_00_1f.3.analog-stereo.monitor") };
+    m_inputLabels = { QStringLiteral("System audio (autodrums.sink)"),
+                      QStringLiteral("Built-in Microphone"),
+                      QStringLiteral("Monitor of Built-in Speakers") };
+    m_outputRaws = { QStringLiteral("alsa_output.pci-0000_00_1f.3.analog-stereo") };
+    m_outputLabels = { QStringLiteral("Built-in Speakers") };
+    m_inputRaw = QStringLiteral("system");
+    m_outputRaw = m_outputRaws.value(0);
+    emit devicesChanged();
+}
+
+void DrumModel::toggleChain()
+{
+    if (m_chainBusy) return;
+    m_chainBusy = true;
+    emit chainChanged();
+    setStatus(m_chainOn ? QStringLiteral("disabling the autodrums chain — PipeWire restarts, audio drops ~2 s…")
+                        : QStringLiteral("enabling the autodrums chain — PipeWire restarts, audio drops ~2 s…"));
+    m_ctlProc = new QProcess(this);
+    // While racked this button drives the rack chain (hururack-ctl), as
+    // the sibling windows do; standalone it drives our own chain.
+    m_ctlProc->start(activeCtlPath(), {m_chainOn ? QStringLiteral("off") : QStringLiteral("on")});
+    connect(m_ctlProc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this](int code, QProcess::ExitStatus st) {
+                QProcess *proc = m_ctlProc;
+                m_ctlProc = nullptr;
+                const QString out = QString::fromLocal8Bit(proc->readAllStandardOutput() + proc->readAllStandardError());
+                m_chainBusy = false;
+                if (st != QProcess::NormalExit || code != 0)
+                    setStatus(QStringLiteral("ctl failed: ") + out.trimmed().split('\n').last());
+                else
+                    setStatus(out.trimmed().split('\n').last());
+                if (proc) proc->deleteLater();
+                emit chainChanged();
+                QTimer::singleShot(1200, this, &DrumModel::refreshChain);
+            });
+    connect(m_ctlProc, &QProcess::errorOccurred, this, [this](QProcess::ProcessError err) {
+        if (err != QProcess::FailedToStart) return;
+        QProcess *proc = m_ctlProc;
+        m_ctlProc = nullptr;
+        m_chainBusy = false;
+        if (proc) proc->deleteLater();
+        setStatus(QStringLiteral("could not run %1").arg(activeCtlPath()));
+        emit chainChanged();
+    });
 }

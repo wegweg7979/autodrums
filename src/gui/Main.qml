@@ -4,6 +4,7 @@ import QtQuick.Layouts
 
 Window {
     id: root
+    objectName: "mainWindow"
     readonly property int laneCount: drum.laneCount
     readonly property int stepCount: drum.stepCount
     readonly property var laneNames: drum.laneNames
@@ -24,8 +25,10 @@ Window {
         return ch === ch.toLowerCase() ? 1 : 2;
     }
 
+    function fmtDb(v) { return (v <= -119.5 ? "−∞" : v.toFixed(1)) + " dB" }
+
     width: 1040
-    height: 800
+    height: 880
     minimumWidth: 920
     minimumHeight: 700
     title: "autodrums"
@@ -83,6 +86,7 @@ Window {
                 font.pointSize: 11
             }
             Text {
+                objectName: "statusText"
                 text: drum.status
                 color: theme.muted
                 font.family: theme.fontFamily
@@ -239,6 +243,7 @@ Window {
                             model: stepCount
                             delegate: Rectangle {
                                 id: cell
+                                objectName: "cell" + laneRow.lane + "_" + index
                                 required property int index
                                 readonly property int step: index
                                 readonly property string ch: drum.grid[laneRow.lane][step]
@@ -302,6 +307,7 @@ Window {
             spacing: 16
 
             Button {
+                objectName: "playButton"
                 text: drum.playing ? "PAUSE" : "▶ PLAY"
                 focusPolicy: Qt.NoFocus
                 Layout.preferredWidth: 120
@@ -717,6 +723,139 @@ Window {
                             font.pointSize: 8
                         }
                     }
+                }
+            }
+        }
+
+        // Suite footer: chain on/off, bypass, in/out pickers, rack lock,
+        // chain-live state and in/out levels (like the other windows).
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 60
+            color: theme.darkerBackground
+            radius: root.panelRadius
+            ColumnLayout {
+                anchors.fill: parent
+                spacing: 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 32
+                    Layout.leftMargin: 12
+                    Layout.rightMargin: 12
+                    spacing: 8
+                    Text { text: "in"; font.family: theme.fontFamily; font.pointSize: 11; color: theme.muted }
+                    ComboBox {
+                        id: inputPicker
+                        objectName: "inputPicker"
+                        enabled: !drum.racked
+                        opacity: drum.racked ? 0.45 : 1.0
+                        Layout.preferredWidth: 250
+                        model: drum.inputLabels
+                        // The widget writes currentIndex itself on
+                        // activation, which kills a plain `currentIndex:`
+                        // binding — then a failed switch (or a change made
+                        // from the CLI) could never be reflected back. A
+                        // Binding object survives that write, so the picker
+                        // keeps tracking the model.
+                        Binding {
+                            target: inputPicker
+                            property: "currentIndex"
+                            value: drum.inputIndex
+                            restoreMode: Binding.RestoreNone
+                        }
+                        onActivated: drum.setInputIndex(currentIndex)
+                        font.family: theme.fontFamily; font.pointSize: 12
+                        background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
+                        contentItem: Text { leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: inputPicker.displayText; font.family: theme.fontFamily; font.pointSize: 12; color: theme.brightForeground; elide: Text.ElideRight }
+                        popup: Popup { y: inputPicker.height; width: inputPicker.width; padding: 1
+                            background: Rectangle { color: theme.darkBackground; border.color: theme.muted }
+                            contentItem: ListView { implicitHeight: Math.min(360, contentHeight); clip: true; model: inputPicker.delegateModel; currentIndex: inputPicker.highlightedIndex; ScrollIndicator.vertical: ScrollIndicator {} } }
+                    }
+                    Text { text: "out"; font.family: theme.fontFamily; font.pointSize: 11; color: theme.muted }
+                    ComboBox {
+                        id: outputPicker
+                        objectName: "outputPicker"
+                        enabled: !drum.racked
+                        opacity: drum.racked ? 0.45 : 1.0
+                        Layout.preferredWidth: 250
+                        model: drum.outputLabels
+                        Binding {
+                            target: outputPicker
+                            property: "currentIndex"
+                            value: drum.outputIndex
+                            restoreMode: Binding.RestoreNone
+                        }
+                        onActivated: drum.setOutputIndex(currentIndex)
+                        font.family: theme.fontFamily; font.pointSize: 12
+                        background: Rectangle { color: theme.lighterBackground; radius: 3; border.color: theme.muted }
+                        contentItem: Text { leftPadding: 8; verticalAlignment: Text.AlignVCenter; text: outputPicker.displayText; font.family: theme.fontFamily; font.pointSize: 12; color: theme.brightForeground; elide: Text.ElideRight }
+                        popup: Popup { y: outputPicker.height; width: outputPicker.width; padding: 1
+                            background: Rectangle { color: theme.darkBackground; border.color: theme.muted }
+                            contentItem: ListView { implicitHeight: Math.min(360, contentHeight); clip: true; model: outputPicker.delegateModel; currentIndex: outputPicker.highlightedIndex; ScrollIndicator.vertical: ScrollIndicator {} } }
+                    }
+                    Rectangle {
+                        objectName: "devicesRefresh"
+                        enabled: !drum.racked
+                        opacity: drum.racked ? 0.45 : 1.0
+                        Layout.preferredWidth: 74; Layout.preferredHeight: 24; radius: 3
+                        color: theme.lighterBackground
+                        Text { anchors.centerIn: parent; text: "refresh"; font.family: theme.fontFamily; font.pointSize: 11; color: theme.foreground }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: drum.refreshDevices() }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    Layout.leftMargin: 12; Layout.rightMargin: 12
+                    spacing: 14
+                    Rectangle {
+                        id: chainButton
+                        objectName: "chainButton"
+                        // Layout.preferred*, not width/height: a plain width
+                        // is not layout-notifying, so the row would not
+                        // re-layout when the bypass button appears.
+                        Layout.preferredWidth: 98; Layout.preferredHeight: 22; radius: 3
+                        color: drum.chainOn ? theme.accent : theme.lighterBackground
+                        opacity: drum.chainBusy ? 0.6 : 1
+                        Text { anchors.centerIn: parent
+                               text: "chain: " + (drum.chainBusy ? "…" : (drum.chainOn ? "on" : "off"))
+                               font.family: theme.fontFamily; font.pointSize: 10
+                               color: drum.chainOn ? theme.darkBackground : theme.foreground }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: drum.toggleChain() }
+                    }
+                    Text {
+                        visible: drum.racked
+                        objectName: "rackHint"
+                        Layout.preferredWidth: visible ? implicitWidth : 0
+                        text: "slot " + (drum.rackSlot + 1) + " — in/out follow the chain (routing is set in hururack)"
+                        font.family: theme.fontFamily; font.pointSize: 10
+                        color: theme.yellow
+                    }
+                    Rectangle {
+                        id: bypassButton
+                        objectName: "bypassButton"
+                        visible: drum.chainOn
+                        Layout.preferredWidth: visible ? 104 : 0; Layout.preferredHeight: 22; radius: 3
+                        color: drum.chainBypassed ? theme.yellow : theme.lighterBackground
+                        opacity: drum.chainBusy ? 0.6 : 1
+                        Text { anchors.centerIn: parent
+                               text: "bypass: " + (drum.chainBypassed ? "on" : "off")
+                               font.family: theme.fontFamily; font.pointSize: 11
+                               color: drum.chainBypassed ? theme.darkBackground : theme.foreground }
+                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                            onClicked: drum.toggleChainBypass() }
+                    }
+                    Text {
+                        text: drum.pluginRunning ? "● chain live" : "○ chain idle"
+                        font.family: theme.fontFamily; font.pointSize: 10
+                        color: drum.pluginRunning ? theme.green : theme.muted
+                    }
+                    Text {
+                        text: "in " + root.fmtDb(drum.levelIn) + "   out " + root.fmtDb(drum.levelOut)
+                        font.family: "monospace"; font.pointSize: 10; color: theme.foreground
+                    }
+                    Item { Layout.fillWidth: true }
                 }
             }
         }

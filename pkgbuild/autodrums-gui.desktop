@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=autodrums
+GenericName=Drum Machine
+Comment=Randomized drum machine (LADSPA + PipeWire)
+Exec=autodrums-gui
+Icon=autodrums-gui
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=autodrums-gui
+Keywords=drums;drum machine;sequencer;pipewire;ladspa;audio;

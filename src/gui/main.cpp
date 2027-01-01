@@ -1,5 +1,6 @@
-// autodrums-gui — the drum machine window. The beat engine and audio live in
-// core.cpp (DrumModel); this is the QML shell, the single-instance socket and
+// autodrums-gui — the drum machine window. DrumModel (drummodel.cpp) owns the
+// pattern, samples, presets and styles and writes them to the shared file the
+// LADSPA plugin reads; this is the QML shell, the single-instance socket and
 // the command line options (--shot for offscreen renders, --status, --demo).
 #include <QColor>
 #include <QCoreApplication>
@@ -20,18 +21,19 @@
 
 #include <unistd.h>
 
-#include "core.h"
-#include "gui/theme.h"
+#include "autodrums_shared.h"
+#include "drummodel.h"
+#include "theme.h"
 
 #ifndef AUTODRUMS_VERSION
-#define AUTODRUMS_VERSION "1.3.0"
+#define AUTODRUMS_VERSION "2.0.0"
 #endif
 
 namespace {
 
 void setAppIdentity()
 {
-    QCoreApplication::setApplicationName(QStringLiteral("autodrums"));
+    QCoreApplication::setApplicationName(QStringLiteral("autodrums-gui"));
     QCoreApplication::setApplicationVersion(QStringLiteral(AUTODRUMS_VERSION));
 }
 
@@ -66,7 +68,7 @@ Options parseOptions(int argc, char *argv[])
 void printUsage()
 {
     QTextStream out(stdout);
-    out << "Usage: autodrums [options]\n\n"
+    out << "Usage: autodrums-gui [options]\n\n"
            "  (no options)     the window\n"
            "  --shot FILE      render the window offscreen to FILE and exit\n"
            "  --demo           (with --shot) seed the default pattern\n"
@@ -136,6 +138,16 @@ void applyInstancePayload(const QByteArray &data, DrumModel &drum, QGuiApplicati
     }
 }
 
+bool sharedRunning(const QString &path)
+{
+    if (path.isEmpty()) return false;
+    AdShared *sh = ad_shared_open(path.toLocal8Bit().constData(), 0);
+    if (!sh) return false;
+    const bool running = sh->running != 0;
+    ad_shared_close(sh);
+    return running;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -143,20 +155,23 @@ int main(int argc, char *argv[])
     const Options options = parseOptions(argc, argv);
     if (options.help || options.unknown) {
         QCoreApplication app(argc, argv);
-        if (options.unknown) QTextStream(stderr) << "autodrums: unknown argument\n";
+        if (options.unknown) QTextStream(stderr) << "autodrums-gui: unknown argument\n";
         printUsage();
         return options.unknown ? 2 : 0;
     }
     if (options.version) {
         QCoreApplication app(argc, argv);
         setAppIdentity();
-        QTextStream(stdout) << "autodrums " << AUTODRUMS_VERSION << '\n';
+        QTextStream(stdout) << "autodrums-gui " << AUTODRUMS_VERSION << '\n';
         return 0;
     }
     if (options.status) {
         QCoreApplication app(argc, argv);
         setAppIdentity();
         DrumModel model;
+        // Synchronous read of the shared file: --status must not depend on
+        // the model's async meter poll having run before exit.
+        const bool live = sharedRunning(model.sharedPath()) || model.pluginRunning();
         QTextStream out(stdout);
         out << (model.playing() ? "playing" : "paused")
             << " @ " << QString::number(model.musicalBpm(), 'f', 0) << " bpm"
@@ -164,6 +179,8 @@ int main(int argc, char *argv[])
             << " · step " << (model.currentStep() + 1)
             << " · " << model.sampleCount() << " samples"
             << (model.usingSynthFallback() ? " + synth kit" : "")
+            << " · chain " << (live ? "live" : "idle")
+            << " · shared " << model.sharedPath()
             << " · " << model.status() << '\n';
         out.flush();
         return 0;
@@ -171,10 +188,9 @@ int main(int argc, char *argv[])
 
     QGuiApplication app(argc, argv);
     setAppIdentity();
-    // Must match the installed desktop-file basename (the flatpak and the
-    // CMake install both use the app id) or the compositor cannot associate
-    // the window with its launcher/icon.
-    app.setDesktopFileName(QStringLiteral("io.github.wegweg7979.autodrums"));
+    // Must match the installed desktop-file basename (autodrums-gui.desktop)
+    // or the compositor cannot associate the window with its launcher/icon.
+    app.setDesktopFileName(QStringLiteral("autodrums-gui"));
     // The Basic Quick Controls style follows the application palette, which
     // we fill from the theme below; the platform default style ignores the
     // carefully-themed QML and renders light widgets on the dark window.
@@ -223,7 +239,10 @@ int main(int argc, char *argv[])
         palette.setColor(QPalette::PlaceholderText, color(theme.muted()));
         app.setPalette(palette);
     }
-    if (options.demo) drum.seed();
+    if (options.demo) {
+        drum.seed();
+        drum.demoSeed();  // placeholder devices/levels: no live session is queried
+    }
 
     if (!options.playList.isEmpty()) {
         const auto parts = options.playList.split(',', Qt::SkipEmptyParts);

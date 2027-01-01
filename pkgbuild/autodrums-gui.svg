@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- autodrums: a 16-step grid with a kick drum, in the suite palette. -->
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="#1a1b26"/>
+  <rect x="4" y="4" width="56" height="56" rx="12" fill="none" stroke="#7aa2f7" stroke-opacity="0.35" stroke-width="1.5"/>
+  <!-- step grid: four beats of four -->
+  <g fill="#7aa2f7">
+    <rect x="12" y="14" width="6" height="6" rx="1.5"/>
+    <rect x="22" y="14" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="32" y="14" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="42" y="14" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="12" y="24" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="22" y="24" width="6" height="6" rx="1.5"/>
+    <rect x="32" y="24" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="42" y="24" width="6" height="6" rx="1.5" opacity="0.75"/>
+  </g>
+  <g fill="#9ece6a">
+    <rect x="12" y="34" width="6" height="6" rx="1.5"/>
+    <rect x="22" y="34" width="6" height="6" rx="1.5" opacity="0.75"/>
+    <rect x="32" y="34" width="6" height="6" rx="1.5"/>
+    <rect x="42" y="34" width="6" height="6" rx="1.5" opacity="0.75"/>
+  </g>
+  <!-- drum: black circle with a green head -->
+  <circle cx="32" cy="52" r="8" fill="#1a1b26" stroke="#9ece6a" stroke-width="2.5"/>
+  <circle cx="32" cy="52" r="3" fill="#9ece6a"/>
+  <path d="M24 52 L32 52 M32 52 L37 47 M32 52 L28 57" stroke="#9ece6a" stroke-width="1.5" stroke-linecap="round"/>
+</svg>
