@@ -1,47 +1,17 @@
-# Prerequisites
-*.d
-
-# Compiled Object files
-*.slo
-*.lo
-*.o
-*.obj
-
-# Precompiled Headers
-*.gch
-*.pch
-
-# Compiled Dynamic libraries
-*.so
-*.dylib
-*.dll
-
-# Fortran module files
-*.mod
-*.smod
-
-# Static libraries
-*.lai
-*.la
-*.a
-*.lib
-
-# Executables
-*.exe
-*.out
-*.app
-
-*.zip
-autodrums
-musicradar-drum-samples
-.DS_Store
-
-# Build outputs and local flatpak staging
 build/
+*.so
+/autodrums
+/tools/ad_harness
+/tools/host_check
+/tools/shared_lifecycle_check
+/tools/cli_push_check
+*.o
 build-flatpak/
-flatpak/qt-runtime/
-flatpak/repo/
 *.flatpak
 .flatpak-builder/
-io.github.wegweg7979.autodrums/
+*.zip
+musicradar-drum-samples
 dist/
+flatpak/qt-runtime/
+flatpak/repo/
+io.github.wegweg7979.autodrums/

@@ -4,7 +4,7 @@
  * accepts the common cases (fmt before data, odd-length chunks, WAVE_FORMAT_EXTENSIBLE
  * with a PCM/float subformat) and rejects everything else with a readable
  * message rather than guessing. */
-#include "ad_wav.h"
+#include "autodrums_wav.h"
 
 #include <math.h>
 #include <stdint.h>
