@@ -76,6 +76,24 @@ CLI `--set` keys (the same `KEY = VALUE` lines `--defaults` prints and
 (exit 2) at the CLI boundary; loaded values are clamped to the same ranges
 the window uses.
 
+## Rack clock sync
+
+When the shared hururack transport clock file exists
+(`$XDG_RUNTIME_DIR/hururack-clock-<uid>.shared`, or `$HURURACK_CLOCK`), the
+plugin follows it: tempo (`bpm * 4` steps/min), transport (`playing`), swing
+and the 16th-note phase lock to its monotonic anchor, and its own
+`playing`/`bpm`/`swing` parameters are ignored. The GUI shows
+`RACK SYNC · N BPM` and disables its transport/tempo/swing controls while
+linked. `hururack-ctl tempo|swing|play|stop` drive it; `hururack-ctl off`
+disables the file and the plugin returns to its standalone transport.
+
+Step intervals keep their fractional part instead of being rounded to whole
+frames every step: at 124 BPM a 16th is 5806.4516 frames at 48 kHz, and
+per-step rounding walked the pattern ~5.7 ms a minute off the master grid
+(half a 16th after ten). With swing on, the even steps stay on the grid and
+the odd ones land `swing × step` late, so a swung pair still measures two
+straight 16ths.
+
 ## Sample library
 
 The window pools sample files by instrument from their file and folder

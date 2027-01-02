@@ -648,6 +648,10 @@ void GuiTests::stepPolling()
     sh->in_level_db = -12.0f;
     sh->out_level_db = -9.0f;
     sh->voices = 3;
+    sh->clock_linked = 1;
+    sh->clock_playing = 1;
+    sh->clock_bpm = 128.0;
+    sh->clock_swing = 0.15;
     ad_shared_close(sh);
 
     QTest::qWait(80); // the 33 ms meter poll must pick the step up
@@ -659,6 +663,10 @@ void GuiTests::stepPolling()
     QVERIFY(qAbs(model.levelIn() - -12.0) < 0.01);
     QVERIFY(qAbs(model.levelOut() - -9.0) < 0.01);
     QCOMPARE(model.voices(), 3);
+    QVERIFY(model.clockLinked());
+    QVERIFY(model.clockPlaying());
+    QCOMPARE(model.clockBpm(), 128.0);
+    QCOMPARE(model.clockSwing(), 0.15);
 }
 
 void GuiTests::chainToggleWithFakeCtl()

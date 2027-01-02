@@ -15,6 +15,7 @@
  */
 #include "ladspa_min.h"
 #include "autodrums_shared.h"
+#include "glue_clock.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -146,6 +147,9 @@ int main(int argc, char **argv)
     char path[512];
     snprintf(path, sizeof(path), "%s/shared", dir);
     setenv("AUTODRUMS_SHARED", path, 1);
+    char clock_path[512];
+    snprintf(clock_path, sizeof(clock_path), "%s/clock.shared", dir);
+    setenv("HURURACK_CLOCK", clock_path, 1); /* isolate from any live session clock */
 
     /* ---- params A: deterministic 1 s pattern for the bit-identity test ---- */
     AdParams a;
@@ -401,6 +405,54 @@ int main(int argc, char **argv)
         free(buf);
         host_close(&h);
         CHECK(sh->running == 0, "final deactivate clears running");
+    }
+
+    /* ---- 8. master clock follower through the shared clock file ---- */
+    {
+        GlueClock c;
+        AdParams cpar;
+        ad_params_default(&cpar);
+        cpar.playing = 0; /* local transport off; the clock drives it */
+        cpar.bpm = 500.0;
+        cpar.seed = 9;
+        cpar.skip_amount = 0.0f;
+        cpar.silence_amount = 0.0f;
+        ad_shared_write_params(sh, &cpar);
+        CHECK(glue_clock_apply(clock_path, GLUE_CLOCK_SET_BPM | GLUE_CLOCK_SET_PLAYING,
+                               120.0, 0.0, 1, glue_clock_mono_ns(), &c) == 0,
+              "create shared clock file for the plugin");
+        if (host_open(&h, so) != 0) { fprintf(stderr, "re-open (clock) failed\n"); return 1; }
+        float *buf = (float *)malloc(sizeof(float) * 2 * BLOCK);
+        if (!buf) return 1;
+        const unsigned serial0 = sh->step_serial;
+        for (int blk = 0; blk < 24; ++blk) host_silence_block(&h, buf, BLOCK);
+        CHECK(sh->clock_linked == 1, "plugin links to the shared clock (%d)", sh->clock_linked);
+        CHECK(sh->clock_playing == 1 && fabs(sh->clock_bpm - 120.0) < 1e-9,
+              "plugin publishes clock playing/bpm (playing %d bpm %.1f)",
+              sh->clock_playing, sh->clock_bpm);
+        CHECK(sh->step_serial > serial0,
+              "clock playing drives steps despite local playing=0 (%u -> %u)",
+              serial0, sh->step_serial);
+
+        /* clock stop freezes the transport */
+        unsigned serial_stop;
+        CHECK(glue_clock_apply(clock_path, GLUE_CLOCK_SET_PLAYING, 0, 0, 0,
+                               glue_clock_mono_ns(), &c) == 0, "pause shared clock");
+        for (int blk = 0; blk < 4; ++blk) host_silence_block(&h, buf, BLOCK);
+        serial_stop = sh->step_serial;
+        for (int blk = 0; blk < 24; ++blk) host_silence_block(&h, buf, BLOCK);
+        CHECK(sh->clock_playing == 0, "plugin publishes stopped clock (%d)", sh->clock_playing);
+        CHECK(sh->step_serial == serial_stop, "stopped clock emits no new steps (%u == %u)",
+              sh->step_serial, serial_stop);
+
+        /* disabling/removing the clock reverts the plugin to its local lab params */
+        glue_clock_disable(clock_path);
+        for (int blk = 0; blk < 8; ++blk) host_silence_block(&h, buf, BLOCK);
+        CHECK(sh->clock_linked == 0, "plugin unlinks after clock disable (%d)", sh->clock_linked);
+        CHECK(sh->clock_bpm == 0.0, "plugin clears published clock bpm when unlinked (%.1f)",
+              sh->clock_bpm);
+        free(buf);
+        host_close(&h);
     }
 
     ad_shared_close(sh);

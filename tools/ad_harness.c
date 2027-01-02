@@ -974,6 +974,206 @@ int main(void)
         }
     }
 
+    /* ================= 14. master clock follower ================= */
+    {
+        GlueClock clk;
+        memset(&clk, 0, sizeof(clk));
+        clk.active = 1;
+        clk.bpm = 120.0;
+        clk.swing = 0.0;
+        clk.playing = 1;
+        clk.epoch = 1;
+        clk.anchor_beat = 0.0;
+        clk.anchor_mono_ns = 0;
+
+        /* clock stopped overrides a locally-playing instrument: silent */
+        {
+            AdParams p = base_params();
+            p.playing = 1; p.bpm = 500.0; p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            GlueClock stopped = clk;
+            stopped.playing = 0;
+            ad_dsp_set_clock(st, &stopped, 0);
+            float *buf = render_silence(st, FS / 2, 512);
+            CHECK(st->clock_linked == 1, "clock link flag set");
+            CHECK(st->step_serial == 0 && peak_range(buf, 0, FS / 2) < 1e-4,
+                  "linked clock stopped overrides local playing (serial %u)", st->step_serial);
+            free(buf);
+            free_state(st);
+        }
+
+        /* playing clock at 120 BPM: 16th step = 6000 samples @48k, step 0 at t=0 */
+        {
+            AdParams p = base_params();
+            p.playing = 0; p.bpm = 500.0; p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            ad_dsp_set_clock(st, &clk, 0);
+            Tick tk[8];
+            int n = record_ticks(st, FS / 2, tk, 8);
+            CHECK(n == 4, "clock 120 BPM gives 4 ticks in 0.5 s (got %d)", n);
+            CHECK(n >= 4 && tk[0].frame == 0 && tk[0].step == 0 &&
+                  tk[1].frame == 6000 && tk[1].step == 1 &&
+                  tk[2].frame == 12000 && tk[2].step == 2 &&
+                  tk[3].frame == 18000 && tk[3].step == 3,
+                  "ticks land on the 6000-sample 16th grid (frames %ld %ld %ld %ld)",
+                  (long)tk[0].frame, (long)tk[1].frame, (long)tk[2].frame, (long)tk[3].frame);
+            CHECK(st->step == 4, "next step index tracks the grid (%d)", st->step);
+            free_state(st);
+        }
+
+        /* mid-bar join: anchor beat 0.8 -> step 3.2 -> next boundary step 4 in 4800 frames */
+        {
+            AdParams p = base_params();
+            p.playing = 1; p.bpm = 300.0; /* ignored locally */
+            AdState *st = make_state(FS, &p);
+            GlueClock mid = clk;
+            mid.anchor_beat = 0.8;
+            mid.epoch = 2;
+            ad_dsp_set_clock(st, &mid, 0);
+            Tick tk[4];
+            int n = record_ticks(st, 12000, tk, 4);
+            CHECK(n == 2 && tk[0].frame == 4800 && tk[0].step == 4 &&
+                  tk[1].frame == 10800 && tk[1].step == 5,
+                  "mid-bar join at beat 0.8 lands on step 4 at 4800 (got n=%d f0=%ld s0=%u f1=%ld)",
+                  n, (long)tk[0].frame, tk[0].step, (long)(n > 1 ? tk[1].frame : -1));
+            /* step index must be 4 and local bpm/swing ignored */
+            CHECK(st->step == 6, "local 300 steps/min ignored under clock (%d)", st->step);
+            free_state(st);
+        }
+
+        /* epoch change re-anchors without drift; identical epoch keeps local count */
+        {
+            AdParams p = base_params();
+            p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            ad_dsp_set_clock(st, &clk, 0);
+            float buf[512 * 2];
+            for (int b = 0; b < 10; ++b) { memset(buf, 0, sizeof(buf)); ad_dsp_process(st, buf, 512); }
+            GlueClock stop = clk;
+            stop.playing = 0; stop.epoch = 2; stop.anchor_beat = 2.5; /* beat 2.5 frozen */
+            ad_dsp_set_clock(st, &stop, 1000000000LL);
+            unsigned serial = st->step_serial;
+            for (int b = 0; b < 10; ++b) { memset(buf, 0, sizeof(buf)); ad_dsp_process(st, buf, 512); }
+            CHECK(st->step_serial == serial, "stopped clock emits no new ticks (serial %u)", serial);
+            GlueClock resume = stop;
+            resume.playing = 1; resume.epoch = 3; resume.anchor_mono_ns = 2000000000LL;
+            ad_dsp_set_clock(st, &resume, 2000000000LL);
+            /* beat 2.5 -> 16th pos 10.0 exact boundary -> step 10 immediate */
+            memset(buf, 0, sizeof(buf));
+            ad_dsp_process(st, buf, 1);
+            CHECK(st->step_serial == serial + 1 && st->current_step == 10u,
+                  "resume at beat 2.5 triggers global step 10 immediately (%u, serial %u)",
+                  st->current_step, st->step_serial);
+            free_state(st);
+        }
+
+        /* clock removed: revert to local transport/tempo */
+        {
+            AdParams p = base_params();
+            p.playing = 1; p.bpm = 500.0; p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            GlueClock stopped = clk;
+            stopped.playing = 0;
+            ad_dsp_set_clock(st, &stopped, 0);
+            for (int b = 0; b < 4; ++b) { float buf[512 * 2] = {0}; ad_dsp_process(st, buf, 512); }
+            CHECK(st->step_serial == 0, "linked stopped clock holds local playing back");
+            ad_dsp_set_clock(st, NULL, 0);
+            CHECK(st->clock_linked == 0, "clock unlink clears linked flag");
+            Tick tk[4];
+            int n = record_ticks(st, 12000, tk, 4);
+            /* local 500 steps/min @48k = 5760 samples per 16th step */
+            CHECK(n >= 2 && tk[0].frame == 0 && tk[1].frame == 5760,
+                  "standalone local transport resumes after unlink (n=%d f0=%ld f1=%ld)",
+                  n, (long)tk[0].frame, (long)(n > 1 ? tk[1].frame : -1));
+            free_state(st);
+        }
+
+        /* clock swing overrides local swing (applied to the 16th interval) */
+        {
+            AdParams p = base_params();
+            p.playing = 0; p.bpm = 500.0; p.swing = 0.0;
+            p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            GlueClock sw = clk;
+            sw.swing = 0.2;
+            ad_dsp_set_clock(st, &sw, 0);
+            Tick tk[4];
+            int n = record_ticks(st, 20000, tk, 4);
+            /* intervals alternate: even step 6000*1.2=7200, odd 6000*0.8=4800 */
+            CHECK(n >= 4 && tk[1].frame == 7200 && tk[2].frame == 12000 && tk[3].frame == 19200,
+                  "clock swing 0.2 alternates 7200/4800-sample intervals (f1=%ld f2=%ld f3=%ld)",
+                  (long)(n > 1 ? tk[1].frame : -1), (long)(n > 2 ? tk[2].frame : -1),
+                  (long)(n > 3 ? tk[3].frame : -1));
+            free_state(st);
+        }
+
+        /* Fractional 16th: 124 BPM at 48 kHz is 5806.4516 frames, which is
+         * where a per-step rounding walks the pattern off the master grid
+         * (~5.7 ms a minute, half a step after ten).  Every case above uses
+         * 120 BPM, where the 16th is exactly 6000 frames and rounding is
+         * invisible. */
+        {
+            AdParams p = base_params();
+            p.playing = 0; p.bpm = 500.0; p.swing = 0.0;
+            p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            GlueClock frac = clk;
+            frac.bpm = 124.0; frac.swing = 0.0; frac.epoch = 7;
+            ad_dsp_set_clock(st, &frac, 0);
+            const double ideal = (double)FS * 60.0 / (124.0 * 4.0); /* 5806.4516 */
+            Tick tk[40];
+            int n = record_ticks(st, 4 * FS, tk, 40);
+            CHECK(n >= 30, "124 BPM clock gives 30+ ticks in 4 s (got %d)", n);
+            if (n >= 30) {
+                double mean = 0.0;
+                for (int k = 1; k < n; ++k) mean += (double)(tk[k].frame - tk[k - 1].frame);
+                mean /= (double)(n - 1);
+                CHECK(fabs(mean - ideal) < 0.05,
+                      "fractional 16th averages the clock's (%.3f vs %.3f frames)", mean, ideal);
+                const double want = (double)(n - 1) * ideal;
+                CHECK(fabs((double)tk[n - 1].frame - want) < 2.0,
+                      "tick %d still on the 124 BPM grid (%ld vs %.0f frames)",
+                      n - 1, (long)tk[n - 1].frame, want);
+            }
+            free_state(st);
+        }
+
+        /* Swing at a fractional tempo: the gaps alternate base*(1±sw) and a
+         * pair must still measure two straight 16ths, or a swung pattern
+         * drifts against everything else on the clock. */
+        {
+            AdParams p = base_params();
+            p.playing = 0; p.bpm = 500.0; p.swing = 0.0;
+            p.skip_amount = 0.0f; p.silence_amount = 0.0f;
+            AdState *st = make_state(FS, &p);
+            GlueClock sw = clk;
+            sw.bpm = 124.0; sw.swing = 0.25; sw.epoch = 8;
+            ad_dsp_set_clock(st, &sw, 0);
+            const double base = (double)FS * 60.0 / (124.0 * 4.0); /* 5806.4516 */
+            Tick tk[40];
+            int n = record_ticks(st, 4 * FS, tk, 40);
+            CHECK(n >= 30, "swung 124 BPM clock gives 30+ ticks in 4 s (got %d)", n);
+            if (n >= 30) {
+                const double odd_gap = (double)(tk[2].frame - tk[1].frame);
+                const double even_gap = (double)(tk[3].frame - tk[2].frame);
+                CHECK(fabs(even_gap - base * 1.25) <= 1.0 && fabs(odd_gap - base * 0.75) <= 1.0,
+                      "swung gaps alternate base*(1+sw)/base*(1-sw) (%.0f/%.0f vs %.1f/%.1f)",
+                      even_gap, odd_gap, base * 1.25, base * 0.75);
+                double pair_mean = 0.0;
+                int pairs = 0;
+                for (int k = 0; k + 2 < n; ++k) {
+                    pair_mean += (double)(tk[k + 2].frame - tk[k].frame);
+                    ++pairs;
+                }
+                pair_mean /= (double)pairs;
+                CHECK(fabs(pair_mean - 2.0 * base) < 0.05,
+                      "a swung pair measures two straight 16ths (%.3f vs %.3f frames)",
+                      pair_mean, 2.0 * base);
+            }
+            free_state(st);
+        }
+    }
+
     {
         char cmd[600];
         snprintf(cmd, sizeof(cmd), "rm -rf '%s'", g_tmpdir);

@@ -22,6 +22,7 @@ add_library(autodrums_gui_core STATIC
   src/autodrums_wav.c
   glue/glue_shared.c
   glue/glue_spectrum.c
+  glue/glue_clock.c
   src/gui/drummodel.cpp src/gui/drummodel.h
   src/gui/theme.cpp src/gui/theme.h)
 target_include_directories(autodrums_gui_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src/gui ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/glue)

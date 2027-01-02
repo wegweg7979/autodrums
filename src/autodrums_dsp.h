@@ -16,6 +16,7 @@
 #include <stdint.h>
 
 #include "autodrums_shared.h"
+#include "glue_clock.h"
 
 #define AD_MAX_VOICES 32
 #define AD_MAX_PENDING 32
@@ -76,12 +77,22 @@ typedef struct {
 
     /* sequencer state */
     int step;                   /* next step index to play */
-    long frames_to_next_step;   /* samples until the next tick, 0 = due now */
+    double frames_to_next_step; /* samples until the next tick, <= 0 = due now;
+                                 * carries its fractional part across steps */
     uint32_t rng;               /* xorshift32 state (skip/silence/saw picks) */
     unsigned int current_step;  /* 0..15: the step just played */
     unsigned int step_serial;   /* ++ on every step tick */
     unsigned int hit_mask;      /* bitmask of lanes on the last tick */
     int playing_prev;           /* transport edge detection */
+
+    /* Optional master clock follower: when clock_linked is set, the
+     * transport/tempo/swing come from the shared hururack clock and the
+     * 16th-step grid is phase-locked to its monotonic anchor. */
+    int clock_linked;
+    GlueClock clock;
+    long long clock_now_ns;
+    unsigned long long clock_epoch;
+    double clock_beat;
 
     /* look-ahead limiter (same shape as hurusampler/hurukey) */
     int la_w, la_size;
@@ -112,6 +123,11 @@ void ad_dsp_free(AdState *s);
 void ad_dsp_set_params(AdState *s, const AdParams *p);
 void ad_dsp_event(AdState *s, const AdEvent *e);
 void ad_dsp_process(AdState *s, float *buf, int frames);
+/* Feed the shared master clock snapshot (NULL/inactive = standalone).  The
+ * plugin calls this once per audio chunk with CLOCK_MONOTONIC now_ns; tests
+ * can call it with a synthetic time origin.  On epoch changes it re-anchors
+ * `step`/`frames_to_next_step` to the clock's absolute 16th-note grid. */
+void ad_dsp_set_clock(AdState *s, const GlueClock *clock, long long now_ns);
 
 /* helpers for CLI/harness/tools */
 const char *ad_lane_name(int lane);   /* "kick","snare","hat","crash","tom","ride","ophat" */

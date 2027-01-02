@@ -11,9 +11,9 @@ ICONDIR   ?= $(DATADIR)/icons/hicolor/scalable/apps
 CONFDIR   ?= $(HOME)/.config/autodrums/presets
 
 SRC  = src/autodrums_dsp.c src/autodrums_shared.c src/autodrums_wav.c \
-       glue/glue_spectrum.c glue/glue_shared.c glue/glue_ladspa.c
+       glue/glue_spectrum.c glue/glue_shared.c glue/glue_clock.c glue/glue_ladspa.c
 HDRS = src/autodrums_dsp.h src/autodrums_shared.h src/autodrums_wav.h \
-       glue/glue_spectrum.h glue/glue_shared.h glue/glue_ladspa.h
+       glue/glue_spectrum.h glue/glue_shared.h glue/glue_clock.h glue/glue_ladspa.h
 
 all: autodrums autodrums.so tools/ad_harness tools/shared_lifecycle_check \
      tools/cli_push_check tools/host_check

@@ -367,8 +367,9 @@ void ad_dsp_set_params(AdState *s, const AdParams *p)
     s->ceiling_lin = (float)pow(10.0, s->prm.ceiling / 20.0);
 
     /* Transport edge 0->1: the next processed sample runs a step with the
-     * current step (which persists across stop/start, like the v1 app). */
-    if (np.playing && !prev_playing)
+     * current step (which persists across stop/start, like the v1 app).
+     * While following the master clock the clock owns transport/phase. */
+    if (!s->clock_linked && np.playing && !prev_playing)
         s->frames_to_next_step = 0;
     s->playing_prev = np.playing;
 
@@ -533,9 +534,38 @@ static long ad_ms_to_frames(const AdState *s, double ms)
     return n < 0 ? 0 : n;
 }
 
+/* ---- master clock follower helpers ---- */
+
+static int ad_eff_playing(const AdState *s)
+{
+    if (s->clock_linked) return s->clock.playing ? 1 : 0;
+    return s->prm.playing ? 1 : 0;
+}
+
+static double ad_eff_bpm(const AdState *s)
+{
+    double b = s->clock_linked ? s->clock.bpm * 4.0 : s->prm.bpm;
+    if (!(b > 0.0) || !isfinite(b)) b = 500.0;
+    if (b < 20.0) b = 20.0;
+    if (b > 1000.0) b = 1000.0;
+    return b;
+}
+
+static double ad_eff_swing(const AdState *s)
+{
+    double sw = s->clock_linked ? s->clock.swing : s->prm.swing;
+    if (!isfinite(sw) || sw < 0.0) sw = 0.0;
+    if (sw > 0.5) sw = 0.5;
+    return sw;
+}
+
 /* ---- sequencer ---- */
 
-static long ad_step_tick(AdState *s)
+/* Frames for the step just played `played`: the straight 16th (scaled by the
+ * swing factor on off-beats) as a FRACTION. Rounding it to whole frames every
+ * step — which is what this used to do — slides the pattern off the master
+ * grid: 124 BPM at 48 kHz is 5806.45 frames per 16th, ~5.7 ms a minute. */
+static double ad_step_tick(AdState *s)
 {
     const int step = s->step;
     int played;
@@ -570,10 +600,11 @@ static long ad_step_tick(AdState *s)
     }
 
     {
-        const double base = (double)s->fs * 60.0 / s->prm.bpm;
-        const double factor = (played % 2 == 0) ? (1.0 + s->prm.swing) : (1.0 - s->prm.swing);
-        long interval = lround(base * factor);
-        if (interval < 1) interval = 1;
+        const double base = (double)s->fs * 60.0 / ad_eff_bpm(s);
+        const double sw = ad_eff_swing(s);
+        const double factor = (played % 2 == 0) ? (1.0 + sw) : (1.0 - sw);
+        double interval = base * factor;
+        if (interval < 1.0) interval = 1.0;
         return interval;
     }
 }
@@ -614,6 +645,52 @@ void ad_dsp_event(AdState *s, const AdEvent *e)
     }
 }
 
+void ad_dsp_set_clock(AdState *s, const GlueClock *clock, long long now_ns)
+{
+    if (!s || !s->inited) return;
+    if (!clock || !clock->active) {
+        if (s->clock_linked) {
+            s->clock_linked = 0;
+            s->playing_prev = s->prm.playing;
+        }
+        return;
+    }
+    const int was_linked = s->clock_linked;
+    const unsigned long long prev_epoch = s->clock_epoch;
+    s->clock = *clock;
+    s->clock_now_ns = now_ns;
+    s->clock_linked = 1;
+    double beat = glue_clock_beat_at(clock, now_ns);
+    if (!(beat >= 0.0) || !isfinite(beat)) beat = 0.0;
+    s->clock_beat = beat;
+
+    if (!was_linked || clock->epoch != prev_epoch) {
+        s->clock_epoch = clock->epoch;
+        if (clock->playing) {
+            const double steps_per_min = ad_eff_bpm(s); /* 16th steps/min */
+            double sps = (double)s->fs * 60.0 / steps_per_min; /* samples/16th */
+            if (!(sps > 0.0) || !isfinite(sps)) sps = 1.0;
+            const double step_pos = beat * 4.0;
+            const double fl = floor(step_pos);
+            const double target = (step_pos - fl < 1e-9) ? fl : fl + 1.0;
+            long long idx = (long long)llround(target);
+            int mod = (int)(idx % AD_STEPS);
+            if (mod < 0) mod += AD_STEPS;
+            s->step = mod;
+            double frames_left = (target - step_pos) * sps;
+            if (!(frames_left > 0.0)) frames_left = 0.0;
+            if (frames_left > 2.0e9) frames_left = 2.0e9;
+            /* Kept as a fraction: the countdown below carries the remainder
+             * into the next interval, and the deferred fire at <= 0 costs no
+             * frame here (it fires on the next sample). */
+            s->frames_to_next_step = frames_left;
+        } else {
+            s->frames_to_next_step = 0;
+        }
+        s->playing_prev = clock->playing ? 1 : 0;
+    }
+}
+
 /* ---- process: passthrough + drums + look-ahead limiter ---- */
 
 void ad_dsp_process(AdState *s, float *buf, int frames)
@@ -627,6 +704,7 @@ void ad_dsp_process(AdState *s, float *buf, int frames)
     ad_do_pending_reloads(s);
 
     const AdParams *p = &s->prm;
+    const int eff_playing = ad_eff_playing(s);
     const float ceil_lin = s->ceiling_lin;
     const float lim_att = s->lim_att;
     const float lim_rel = s->lim_rel;
@@ -639,9 +717,8 @@ void ad_dsp_process(AdState *s, float *buf, int frames)
     for (int i = 0; i < frames; ++i) {
         ad_pending_step(s);
 
-        if (p->playing && s->frames_to_next_step <= 0) {
-            s->frames_to_next_step = ad_step_tick(s);
-        }
+        if (eff_playing && s->frames_to_next_step <= 0)
+            s->frames_to_next_step += ad_step_tick(s);
 
         /* Master smoothing ~10 ms, per sample (block-size invariant). */
         s->master_s += (float)(((double)p->master - (double)s->master_s) * master_c);
@@ -735,7 +812,7 @@ void ad_dsp_process(AdState *s, float *buf, int frames)
         buf[2 * i + 1] = orr;
         s->lim_t = t + 1;
 
-        if (p->playing && s->frames_to_next_step > 0)
+        if (eff_playing && s->frames_to_next_step > 0)
             s->frames_to_next_step--;
     }
 

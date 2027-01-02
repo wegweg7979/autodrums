@@ -92,6 +92,11 @@ class DrumModel : public QObject
     Q_PROPERTY(double levelIn READ levelIn NOTIFY metersChanged)
     Q_PROPERTY(double levelOut READ levelOut NOTIFY metersChanged)
     Q_PROPERTY(int voices READ voices NOTIFY metersChanged)
+    // Master clock follower state (published by the plugin).
+    Q_PROPERTY(bool clockLinked READ clockLinked NOTIFY metersChanged)
+    Q_PROPERTY(bool clockPlaying READ clockPlaying NOTIFY metersChanged)
+    Q_PROPERTY(double clockBpm READ clockBpm NOTIFY metersChanged)
+    Q_PROPERTY(double clockSwing READ clockSwing NOTIFY metersChanged)
     Q_PROPERTY(QString sharedPath READ sharedPath CONSTANT)
     Q_PROPERTY(QString ctlPath READ ctlPath CONSTANT)
     // Chain control (autodrums-ctl / hururack-ctl), like the other windows.
@@ -150,6 +155,10 @@ public:
     double levelIn() const { return m_levelIn; }
     double levelOut() const { return m_levelOut; }
     int voices() const { return m_voices; }
+    bool clockLinked() const { return m_clockLinked; }
+    bool clockPlaying() const { return m_clockPlaying; }
+    double clockBpm() const { return m_clockBpm; }
+    double clockSwing() const { return m_clockSwing; }
     QString sharedPath() const { return m_sharedPath; }
     QString ctlPath() const { return m_ctlPath; }
     bool chainOn() const { return m_chainOn; }
@@ -350,6 +359,10 @@ private:
     double m_levelOut = -120.0;
     int m_voices = 0;
     bool m_running = false;
+    bool m_clockLinked = false;
+    bool m_clockPlaying = false;
+    double m_clockBpm = 0.0;
+    double m_clockSwing = 0.0;
 
     // Chain control (autodrums-ctl asynchronously, like the other windows).
     bool m_chainOn = false;

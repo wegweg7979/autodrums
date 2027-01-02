@@ -74,6 +74,14 @@ typedef struct {
     float out_bins_db[AD_BINS];
     volatile unsigned int ev_lock, ev_head, ev_tail;
     AdEvent ev[AD_EVENT_RING];
+    /* Master clock follower state (appended so existing offsets/schema stay
+     * valid; an older file simply reads zero here). Published under pseq. */
+    int clock_linked;               /* 1 while following the hururack clock */
+    int clock_playing;
+    double clock_bpm;               /* musical BPM from the clock, 0 off */
+    double clock_swing;
+    double clock_beat;              /* clock position (quarter notes) */
+    unsigned long long clock_epoch;
 } AdShared;
 
 #ifdef __cplusplus

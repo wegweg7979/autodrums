@@ -42,6 +42,7 @@ typedef struct {
     unsigned long long frames;
     AdParams preset_block;
     float block_lim_db;
+    GlueClockReader clock_reader;
 } Plugin;
 
 static char *shared_path_new(void)
@@ -91,6 +92,12 @@ static void publish(Plugin *p)
     }
     sh->lim_gain_db = p->block_lim_db;
     sh->voices = ad_dsp_active_voices(&p->dsp);
+    sh->clock_linked = p->dsp.clock_linked;
+    sh->clock_playing = p->dsp.clock_linked ? (p->dsp.clock.playing ? 1 : 0) : 0;
+    sh->clock_bpm = p->dsp.clock_linked ? p->dsp.clock.bpm : 0.0;
+    sh->clock_swing = p->dsp.clock_linked ? p->dsp.clock.swing : 0.0;
+    sh->clock_beat = p->dsp.clock_linked ? p->dsp.clock_beat : 0.0;
+    sh->clock_epoch = p->dsp.clock_linked ? p->dsp.clock.epoch : 0;
     if (p->bins_valid) {
         memcpy(sh->in_bins_db, p->in_bins, sizeof(p->in_bins));
         memcpy(sh->out_bins_db, p->out_bins, sizeof(p->out_bins));
@@ -112,6 +119,12 @@ static void ad_process_adapter(void *dsp, float *buf, int n)
             if (!ad_shared_pop_event(p->shared, &ev)) break;
             ad_dsp_event(&p->dsp, &ev);
         }
+    }
+    {
+        const long long now_ns = glue_clock_mono_ns();
+        GlueClock clk;
+        const int linked = glue_clock_reader_read(&p->clock_reader, now_ns, &clk);
+        ad_dsp_set_clock(&p->dsp, linked ? &clk : NULL, now_ns);
     }
     ad_dsp_process(&p->dsp, buf, n);
     if (p->dsp.lim_gr_db < p->block_lim_db) p->block_lim_db = p->dsp.lim_gr_db;
@@ -149,6 +162,7 @@ static LADSPA_Handle ad_instantiate(const LADSPA_Descriptor *d, unsigned long Sa
     }
     p->preset_block = p->dsp.prm;
     p->shared_path = shared_path_new();
+    (void)glue_clock_reader_open(&p->clock_reader);
     attach_shared(p);
     return p;
 }
@@ -236,6 +250,7 @@ static void ad_cleanup(LADSPA_Handle inst)
     Plugin *p = (Plugin *)inst;
     if (!p) return;
     if (p->shared) ad_shared_close(p->shared);
+    glue_clock_reader_close(&p->clock_reader);
     ad_dsp_free(&p->dsp);
     free(p->shared_path);
     free(p->in_copy);

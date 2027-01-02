@@ -77,11 +77,16 @@ Window {
                 width: 8
                 height: 8
                 radius: 4
-                color: drum.playing ? theme.green : theme.muted
+                color: (drum.clockLinked ? drum.clockPlaying : drum.playing) ? theme.green : theme.muted
             }
             Text {
-                text: drum.playing ? "PLAYING" : "PAUSED"
-                color: drum.playing ? theme.green : theme.muted
+                objectName: "transportStatus"
+                text: drum.clockLinked
+                      ? ("RACK SYNC · " + Math.round(drum.clockBpm) + " BPM · "
+                         + (drum.clockPlaying ? "PLAYING" : "PAUSED"))
+                      : (drum.playing ? "PLAYING" : "PAUSED")
+                color: drum.clockLinked ? theme.accent
+                       : (drum.playing ? theme.green : theme.muted)
                 font.family: theme.fontFamily
                 font.pointSize: 11
             }
@@ -308,7 +313,8 @@ Window {
 
             Button {
                 objectName: "playButton"
-                text: drum.playing ? "PAUSE" : "▶ PLAY"
+                text: drum.clockLinked ? "RACK CLOCK" : (drum.playing ? "PAUSE" : "▶ PLAY")
+                enabled: !drum.clockLinked
                 focusPolicy: Qt.NoFocus
                 Layout.preferredWidth: 120
                 Layout.preferredHeight: 40
@@ -342,6 +348,7 @@ Window {
                         from: 20
                         to: 250
                         stepSize: 1
+                        enabled: !drum.clockLinked
                         focusPolicy: Qt.NoFocus
                         value: drum.musicalBpm
                         onMoved: drum.musicalBpm = value
@@ -385,8 +392,10 @@ Window {
                     from: 0
                     to: 50
                     stepSize: 1
+                    enabled: !drum.clockLinked
                     focusPolicy: Qt.NoFocus
-                    value: Math.round(drum.swing * 100)
+                    value: drum.clockLinked ? Math.round(drum.clockSwing * 100)
+                                            : Math.round(drum.swing * 100)
                     onMoved: drum.swing = value / 100
                     Layout.fillWidth: true
                 }

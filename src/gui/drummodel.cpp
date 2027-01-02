@@ -1437,6 +1437,20 @@ void DrumModel::pollMeters()
     if (m_shared->in_level_db != m_levelIn) { m_levelIn = m_shared->in_level_db; metersDirty = true; }
     if (m_shared->out_level_db != m_levelOut) { m_levelOut = m_shared->out_level_db; metersDirty = true; }
     if (m_shared->voices != m_voices) { m_voices = m_shared->voices; metersDirty = true; }
+    {
+        const bool cl = m_shared->clock_linked != 0;
+        const bool cp = m_shared->clock_playing != 0;
+        const double cb = m_shared->clock_bpm;
+        const double cs = m_shared->clock_swing;
+        if (cl != m_clockLinked || cp != m_clockPlaying || cb != m_clockBpm ||
+            cs != m_clockSwing) {
+            m_clockLinked = cl;
+            m_clockPlaying = cp;
+            m_clockBpm = cb;
+            m_clockSwing = cs;
+            metersDirty = true;
+        }
+    }
     if (metersDirty) emit metersChanged();
 
     const unsigned int serial = m_shared->step_serial;
